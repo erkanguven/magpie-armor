@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.3.40 — 目录边界情况加固
+
+- **limit 回退**：`context_length` / `max_output_tokens` 为 0 时继续尝试 `context_window` / `max_tokens` 等后续字段，不再被 `??` 提前截断；`max_context_window` 同样按正数回退。
+- **价格舍入**：`pricing` → `cost` 的 ×1,000,000 换算加入 12 位有效数字舍入，消除浮点尾差。
+- **未知模态**：上游只给出未知模态（例如 `["file"]`）时回退为 text-only，不再产生空 `capabilities`。
+- **首次启动本地地址**：尚未写出 `gateway.json` 时，`localOrigin` 也使用 `MAGPIE_ADDR`，与 `configuredURL` 保持一致。
+- **测试**：补齐以上边界回归；完整测试 **136/136** 通过。
+
+## 0.3.39 — 完整上游元数据传递
+
+- **补齐模型元数据**：模型发现现在还会传递 `max_input_tokens` → `limit.input`、`free`、`rate`、`rateWas`、`tool_call` → `capabilities.toolcall`、`temperature`、`attachment`、`max_context_window` → `maxContext`，并支持 `output_modalities` 和 `supported_reasoning_levels` 里的 `{effort}` 对象。
+- **保持不变的身份/路由字段**：`id`、`owned_by`、`native_endpoints` 等仍属于 Armor provider 本身，不能直接照抄上游；否则 Armor 模型会失去自己的 provider 身份和端点。
+- **测试**：扩充全字段回归断言；完整测试 **136/136** 通过。
+
+## 0.3.38 — 上游价格传递
+
+- **模型价格传递**：模型发现把上游 `/v1/models` 的 `pricing`（OpenRouter 的 per-token 价格）转换为 OpenCode/Magpie 的 `cost`（USD / 1M tokens），包含输入、输出和缓存读取/写入，并放入每个 Armor 模型的 `cost` 字段。没有价格声明的模型保持 0。
+- **说明**：这只完成 Armor 插件侧的元数据传递。当前 Magpie 在给模型列表定价时，仍可能先使用 provider/maker/list 价格而不是插件给出的 `cost`；要让 `/v1/models` 中的显示价格也变化，还需要 Magpie 侧的价格优先级调整或 `modelPrices` 覆盖。
+- **测试**：新增价格换算和模型无价格默认断言；完整测试 **136/136** 通过。
+
+## 0.3.37 — 模态能力通用化
+
+- **通用模态传递**：模型发现现在会把上游 `/v1/models` 的 `modalities.input` / `modalities.output`（`text`、`image`、`audio`、`video`、`pdf`）完整传到模型元数据和 `capabilities`；没有模态声明时保留 text-only 默认，只有上游明确声明才开启对应能力。0.3.36 的 image 处理扩展为通用模态处理。
+- **测试**：新增 audio/video/pdf 输入、image 输出和 legacy image 回退断言；完整测试 **136/136** 通过。
+
+## 0.3.36 — XDG 网关地址与图像能力
+
+- **XDG 配置目录**：`gatewayURLFromFile` 优先读取 `$XDG_CONFIG_HOME/magpie/gateway.json`（以及可选的 `MAGPIE_CONFIG_DIR/gateway.json`），再回退到 `~/.config/magpie/gateway.json`；`MAGPIE_ADDR` 作为首次启动、文件尚未写出时的兜底。解决 dsh-magpie 以自定义 `XDG_CONFIG_HOME` / `HOME` 启动 Magpie 时找不到网关、模型目录为空的问题。
+- **图像能力传递**：模型发现保留上游 `/v1/models` 的 `modalities.input` 信息；`capabilities.input.image` 仅对支持图像的模型开启，不支持图像的模型保持 text-only。
+- **测试**：新增 XDG / HOME / MAGPIE_CONFIG_DIR / MAGPIE_ADDR 优先级与图像能力回归测试；完整测试 **136/136** 通过。
+
 ## 0.3.35 — SSE 注释心跳与自定义网关端口支持
 
 - **SSE 注释心跳（PR #9）**：普通流和 Best-of-N 共用 SSE 注释 `: keepalive`，不再把 U+200B 写进 `content` 和 `reasoning_content`，避免纯工具调用前产生空白正文/思考块；读取端已有积压时跳过心跳，开始转发、结束、取消或中止时停止计时器。保留 `ARMOR_STREAM_HEARTBEAT_MS`，移除 `ARMOR_STREAM_TEXT_HEARTBEAT`。仅按模型事件计时的客户端可能继续等待真实输出。

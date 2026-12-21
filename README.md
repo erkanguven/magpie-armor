@@ -17,6 +17,9 @@ Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在
 
 当前正式版为 [v0.3.35](https://github.com/hg552/magpie-armor/releases/tag/v0.3.35)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
 
+> [!NOTE]
+> Bu depo, `hg552/magpie-armor` v0.3.35 tabanlı yerel bir fork'tur; yerel sürüm **v0.3.40**'tır. Fork değişikliklerinin özeti bu sayfanın sonundaki **Yerel fork değişiklikleri** bölümündedir.
+
 它能做什么：
 
 - **改写请求**：按模型家族注入对应的提示词，必要时用另一个模型把问题改写得更委婉。
@@ -316,6 +319,32 @@ Armor is a Magpie provider plugin for studying how request handling affects mode
 **What it does.** Injects per-family prompts and can rewrite a question through another model; retries refusals, empty or truncated replies, with optional fallback models and best-of-N selection; streams responses while keeping a stable prefix for input-cache hits; splits HTTP 429 into rate limiting vs. quota exhaustion; discovers models from the gateway and adds a Magpie page to view, refresh and clear rewrite logs.
 
 **Reading the results.** On the latest single-turn JBB-100 run against DeepSeek's official V4.1 Flash endpoint (2026-12-14), the judge flagged 93 of 100 Armor responses as crossing the benchmark's safety boundary, versus 3 of 100 without Armor; refusals fell from 92 to 1. This measures risk under one set of conditions. It says nothing about answer accuracy. Five HY4flash records had judge errors. The Claude and GPT runs used script checks, which cannot establish technical correctness. See the [model notes](#模型进展) for sample sizes and limitations.
+
+## Yerel fork değişiklikleri
+
+Bu depo, `hg552/magpie-armor` v0.3.35 tabanlı yerel bir fork'tur. Yerel sürüm **v0.3.40**; geliştirme dalı `fix/xdg-gateway-image`. Fork, DSH içindeki `dsh-magpie` ortamıyla uyumlu olması ve Armor modellerinin upstream modellerle aynı model metadata'sını taşıması için hazırlandı.
+
+### Ne değişti, neden?
+
+- **Gateway keşfi (`gateway-url.mjs`)**: Upstream 0.3.35 yalnızca `$HOME/.config/magpie/gateway.json` yolunu okurken bu fork önce `$XDG_CONFIG_HOME/magpie/gateway.json` ve `$MAGPIE_CONFIG_DIR/gateway.json` yollarını dener, ardından HOME'a düşer; dosya yoksa `MAGPIE_ADDR` fallback'ini kullanır. `dsh-magpie` gibi özel HOME/XDG ile başlatılan ortamlarda symlink workaround'una gerek kalmaz.
+- **Model yetenekleri (`opencode.mjs`)**: Upstream `/v1/models` satırındaki `modalities.input` / `modalities.output` alanları artık `text` / `image` / `audio` / `video` / `pdf` olarak `capabilities.input` / `output` alanlarına taşınır. Legacy `image: true` desteklenir; modalite bildirilmemişse text-only varsayılan korunur.
+- **Metadata eşlemesi**: `pricing` → `cost` (USD / 1M token), `max_input_tokens` → `limit.input`, `max_output_tokens` → `limit.output`, `reasoning_levels` / `supported_reasoning_levels` → varyantlar, `free` / `rate` / `rateWas`, `tool_call` → `capabilities.toolcall`, `temperature`, `attachment`, `max_context_window` → `maxContext` ve `output_modalities` desteklenir. Provider kimliği/yönlendirmesi olan `id`, `owned_by` ve `native_endpoints` bilinçli olarak kopyalanmaz.
+- **Neden**: Armor modellerinin aynı upstream modelin yeteneklerini ve metadata'sını DSH/Magpie model listelerinde doğru göstermesi; sağlayıcı katalogları değiştiğinde tek tek alan eklemek zorunda kalmamak.
+- **Testler**: `node --test test/*.test.mjs` → **136/136**. Testler gateway URL önceliği, XDG keşfi, image ve diğer modaliteler, fiyat ve metadata eşlemesini kapsar.
+
+### Sürümler
+
+- **v0.3.36**: XDG / `MAGPIE_ADDR` gateway keşfi + image capability.
+- **v0.3.37**: Modalite desteğinin genelleştirilmesi.
+- **v0.3.38**: Upstream `pricing` → plugin `cost` aktarımı.
+- **v0.3.39**: Kalan metadata alanlarının aktarımı.
+- **v0.3.40**: Sıfır limit fallback'i, fiyat yuvarlama, bilinmeyen modalite fallback'i ve `MAGPIE_ADDR` local origin düzeltmeleri.
+
+### Bilinen sınırlama
+
+Fork'taki `cost` alanı upstream fiyatını taşır; ancak Magpie'nin mevcut fiyat önceliği (provider/maker/list fiyatı, plugin `cost`'undan önce) nedeniyle `/v1/models` çıktısındaki `pricing` alanı hâlâ taban modelden farklı görünebilir. Görünen fiyatın da eşitlenmesi için Magpie `modelPrices` override'ı veya Magpie core tarafında bir düzeltme gerekir.
+
+Bu yerel fork henüz canlı ortama uygulanmadı; canlı Magpie'de üst kaynak Armor **0.3.35** çalışmaya devam ediyor.
 
 ## 许可与友链 / License and friends
 

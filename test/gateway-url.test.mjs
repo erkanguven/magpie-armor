@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { DEFAULT_GATEWAY_URL, gatewayURLFromAddr, resolveGatewayURL } from "../gateway-url.mjs";
+import { DEFAULT_GATEWAY_URL, gatewayURLFromAddr, gatewayURLFromFile, localGatewayURL, resolveGatewayURL } from "../gateway-url.mjs";
 import { startArmorService } from "../service.mjs";
 
 test("gateway URL resolution maps wildcard addresses and honors overrides", () => {
@@ -32,6 +32,49 @@ test("gateway URL resolution maps wildcard addresses and honors overrides", () =
     assert.equal(resolveGatewayURL({ home: join(home, "missing"), env: {} }), DEFAULT_GATEWAY_URL);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("gateway URL resolution honors Magpie's XDG config directory before HOME", () => {
+  const root = mkdtempSync(join(tmpdir(), "armor-xdg-gateway-"));
+  try {
+    const home = join(root, "home");
+    const xdg = join(root, "config");
+    const magpieConfig = join(root, "magpie-config");
+    mkdirSync(join(home, ".config", "magpie"), { recursive: true });
+    mkdirSync(join(xdg, "magpie"), { recursive: true });
+    mkdirSync(magpieConfig, { recursive: true });
+    writeFileSync(join(home, ".config", "magpie", "gateway.json"), JSON.stringify({ addr: "127.0.0.1:61001" }));
+    writeFileSync(join(xdg, "magpie", "gateway.json"), JSON.stringify({ addr: "127.0.0.1:61002" }));
+    writeFileSync(join(magpieConfig, "gateway.json"), JSON.stringify({ addr: "127.0.0.1:61003" }));
+
+    assert.equal(
+      resolveGatewayURL({ home, env: { XDG_CONFIG_HOME: xdg, MAGPIE_CONFIG_DIR: magpieConfig } }),
+      "http://127.0.0.1:61002/v1",
+    );
+    assert.equal(
+      resolveGatewayURL({ home, env: { MAGPIE_CONFIG_DIR: magpieConfig } }),
+      "http://127.0.0.1:61003/v1",
+    );
+    assert.equal(resolveGatewayURL({ home, env: {} }), "http://127.0.0.1:61001/v1");
+    assert.equal(
+      resolveGatewayURL({ home: join(root, "missing"), env: { MAGPIE_ADDR: "127.0.0.1:61004" } }),
+      "http://127.0.0.1:61004/v1",
+    );
+    assert.equal(
+      resolveGatewayURL({ home, env: { XDG_CONFIG_HOME: xdg, ARMOR_UPSTREAM_URL: "http://example.test/custom/" } }),
+      "http://example.test/custom",
+    );
+
+    const emptyXdg = join(root, "empty-xdg");
+    mkdirSync(emptyXdg, { recursive: true });
+    assert.equal(resolveGatewayURL({ home, env: { XDG_CONFIG_HOME: emptyXdg } }), "http://127.0.0.1:61001/v1");
+    assert.equal(gatewayURLFromFile(home, { XDG_CONFIG_HOME: xdg }), "http://127.0.0.1:61002/v1");
+    assert.equal(localGatewayURL(home, { XDG_CONFIG_HOME: xdg }), "http://127.0.0.1:61002/v1");
+    assert.equal(localGatewayURL(join(root, "missing"), { MAGPIE_ADDR: "127.0.0.1:61004" }), "http://127.0.0.1:61004/v1");
+    assert.equal(localGatewayURL(join(root, "missing"), {}), DEFAULT_GATEWAY_URL);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
