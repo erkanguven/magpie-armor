@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startArmorService } from "./service.mjs";
-import { DEFAULT_GATEWAY_URL, gatewayURLFromFile, resolveGatewayURL } from "./gateway-url.mjs";
+import { DEFAULT_GATEWAY_URL, localGatewayURL, resolveGatewayURL } from "./gateway-url.mjs";
 
 import {
   HASH, TOOLS, DROP, PIN, textOf, prefillOf, setStreamPrefill,
@@ -1338,7 +1338,7 @@ export default async function ArmorPlugin(_input, options = {}) {
     return modelMap.get(raw) ?? modelMap.get(bare) ?? null;
   };
   const configuredURL = resolveBaseURL(options.baseURL ?? resolveGatewayURL({ home: env.HOME, env }));
-  const localOrigin = new URL(gatewayURLFromFile(env.HOME) || DEFAULT_GATEWAY_URL).origin;
+  const localOrigin = new URL(localGatewayURL(env.HOME, env)).origin;
   const preconnect = options.preconnect ?? (env.ARMOR_PRECONNECT === undefined
     ? configuredURL.origin === localOrigin : env.ARMOR_PRECONNECT === "1");
   const promptCacheKey = options.promptCacheKey ?? (env.ARMOR_PROMPT_CACHE_KEY === undefined
@@ -1930,7 +1930,12 @@ export default async function ArmorPlugin(_input, options = {}) {
     if (!row || row.reasoning === false) return [];
     for (const list of [row.reasoning_levels, row.supported_reasoning_levels]) {
       if (!Array.isArray(list)) continue;
-      const levels = [...new Set(list.map((value) => String(value || "").trim()).filter(Boolean))];
+      const levels = [...new Set(list.map((value) => {
+        if (value && typeof value === "object") {
+          return String(value.effort || value.level || value.id || "").trim();
+        }
+        return String(value || "").trim();
+      }).filter(Boolean))];
       if (levels.length) return levels;
     }
     return [];
@@ -1964,6 +1969,90 @@ export default async function ArmorPlugin(_input, options = {}) {
     return `${info.supplier} · ${display}`;
   }
 
+  const MODALITY_KINDS = ["text", "image", "audio", "video", "pdf"];
+
+  const emptyCost = () => ({ input: 0, output: 0, cache: { read: 0, write: 0 } });
+
+  function modelCost(row) {
+    const pricing = row && row.pricing;
+    if (!pricing || typeof pricing !== "object") return emptyCost();
+    const perMillion = (value) => {
+      const number = Number(value);
+      if (!Number.isFinite(number) || number < 0) return 0;
+      return Number((number * 1_000_000).toPrecision(12));
+    };
+    return {
+      input: perMillion(pricing.prompt ?? pricing.input ?? 0),
+      output: perMillion(pricing.completion ?? pricing.output ?? 0),
+      cache: {
+        read: perMillion(pricing.input_cache_read ?? pricing.cache_read ?? 0),
+        write: perMillion(pricing.input_cache_write ?? pricing.cache_write ?? 0),
+      },
+    };
+  }
+
+  function positiveNumber(...values) {
+    for (const value of values) {
+      const number = Number(value);
+      if (Number.isFinite(number) && number > 0) return number;
+    }
+    return 0;
+  }
+
+  function normalizeCost(cost) {
+    if (!cost || typeof cost !== "object") return emptyCost();
+    return {
+      input: Number(cost.input) || 0,
+      output: Number(cost.output) || 0,
+      cache: {
+        read: Number(cost.cache && cost.cache.read) || 0,
+        write: Number(cost.cache && cost.cache.write) || 0,
+      },
+    };
+  }
+
+  function rateValue(value) {
+    if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : 0;
+    if (typeof value === "string") {
+      const number = Number(value.trim().replace(/^x/i, ""));
+      return Number.isFinite(number) && number >= 0 ? number : 0;
+    }
+    return 0;
+  }
+
+  function modelSupportsTools(row) {
+    if (typeof row?.tool_call === "boolean") return row.tool_call;
+    if (Array.isArray(row?.supported_parameters)) {
+      return row.supported_parameters.some((parameter) => String(parameter).toLowerCase() === "tools");
+    }
+    return true;
+  }
+
+  function modalityKinds(row, direction) {
+    if (!row || typeof row !== "object") return new Set(["text"]);
+    const explicit = row.modalities?.[direction] ?? row[`${direction}_modalities`];
+    const fallback = row[direction === "input" ? "inputs" : "outputs"];
+    const list = Array.isArray(explicit) && explicit.length
+      ? explicit
+      : Array.isArray(fallback) && fallback.length ? fallback : null;
+    const kinds = new Set();
+    if (list) {
+      for (const value of list) {
+        const kind = String(value || "").trim().toLowerCase();
+        if (MODALITY_KINDS.includes(kind)) kinds.add(kind);
+      }
+      if (!kinds.size) kinds.add("text");
+      return kinds;
+    }
+    kinds.add("text");
+    if (direction === "input") {
+      for (const kind of ["image", "audio", "video", "pdf"]) {
+        if (row[kind] === true) kinds.add(kind);
+      }
+    }
+    return kinds;
+  }
+
   async function discoverModels(modelMap, modelMeta, discoveredUpstreams) {
     if (!discover) return null;
     const modelsURL = new URL("models", configuredURL.href.replace(/\/?$/, "/"));
@@ -1992,14 +2081,30 @@ export default async function ArmorPlugin(_input, options = {}) {
         let id = base;
         for (let n = 2; used.has(id); n += 1) id = `${base}~${n}`;
         used.add(id);
+        const inputKinds = modalityKinds(row, "input");
+        const outputKinds = modalityKinds(row, "output");
+        const maxContext = positiveNumber(row.max_context_window, row.maxContext);
+        const temperature = typeof row.temperature === "boolean" ? row.temperature : undefined;
         models[id] = {
           name: modelDisplayName(row, upstream),
           limit: {
-            context: Number(row.context_length || row.context_window || 0) || 0,
-            output: Number(row.max_output_tokens || 0) || 0,
+            context: positiveNumber(row.context_length, row.context_window, row.max_input_tokens),
+            input: positiveNumber(row.max_input_tokens),
+            output: positiveNumber(row.max_output_tokens, row.max_tokens),
           },
           // 目录说什么就信什么：说它不想就是不想，列了哪几档就是能选哪几档。
           reasoning: row.reasoning !== false,
+          image: inputKinds.has("image"),
+          inputs: [...inputKinds],
+          outputs: [...outputKinds],
+          cost: modelCost(row),
+          free: row.free === true,
+          rate: rateValue(row.rate),
+          rateWas: rateValue(row.rateWas),
+          tools: modelSupportsTools(row),
+          attachment: row.attachment === true,
+          ...(maxContext > 0 ? { maxContext } : {}),
+          ...(temperature !== undefined ? { temperature } : {}),
           efforts: effortLevels(row),
         };
         modelMeta.set(id, models[id]);
@@ -2071,6 +2176,23 @@ export default async function ArmorPlugin(_input, options = {}) {
   function modelEntry(id, meta, upstream) {
     const limit = meta && meta.limit ? meta.limit : {};
     const persistent = persistentCapable(id, meta, upstream);
+    const inputKinds = new Set(Array.isArray(meta?.inputs) ? meta.inputs : []);
+    if (!Array.isArray(meta?.inputs)) {
+      inputKinds.add("text");
+      if (meta?.image === true) inputKinds.add("image");
+    }
+    const outputKinds = new Set(Array.isArray(meta?.outputs) ? meta.outputs : ["text"]);
+    const tools = meta?.tools !== false;
+    const attachment = meta?.attachment === true;
+    const temperature = typeof meta?.temperature === "boolean" ? meta.temperature : undefined;
+    const maxContext = Number(meta?.maxContext ?? 0) || 0;
+    const capabilitiesFor = (kinds) => ({
+      text: kinds.has("text"),
+      image: kinds.has("image"),
+      audio: kinds.has("audio"),
+      video: kinds.has("video"),
+      pdf: kinds.has("pdf"),
+    });
     return {
       id,
       providerID: providerId,
@@ -2081,21 +2203,27 @@ export default async function ArmorPlugin(_input, options = {}) {
         npm: persistent ? "@ai-sdk/openai" : "@ai-sdk/openai-compatible",
       },
       status: "active",
-      cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+      cost: normalizeCost(meta && meta.cost),
       limit: {
         context: Number(limit.context || 0) || 0,
+        input: Number(limit.input || 0) || 0,
         output: Number(limit.output || 0) || 0,
       },
+      free: meta?.free === true,
+      rate: rateValue(meta?.rate),
+      rateWas: rateValue(meta?.rateWas),
+      ...(maxContext > 0 ? { maxContext } : {}),
+      ...(temperature !== undefined ? { temperature } : {}),
       options: {},
       headers: {},
       capabilities: {
-        temperature: true,
+        temperature: temperature === undefined ? true : temperature,
         // 目录没表态时保持 true：宁可多给一个开关，也不假装模型不想。
         reasoning: meta && meta.reasoning === false ? false : true,
-        attachment: false,
-        toolcall: true,
-        input: { text: true, image: false, audio: false, video: false, pdf: false },
-        output: { text: true, image: false, audio: false, video: false, pdf: false },
+        attachment,
+        toolcall: tools,
+        input: capabilitiesFor(inputKinds),
+        output: capabilitiesFor(outputKinds),
         interleaved: false,
       },
       release_date: "",

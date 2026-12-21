@@ -21,14 +21,45 @@ export function gatewayURLFromAddr(addr) {
   return `${parsed.protocol}//${formatHost(parsed.hostname)}${port}${path}`;
 }
 
-export function gatewayURLFromFile(home = process.env.HOME) {
-  if (!home) return "";
-  try {
-    const payload = JSON.parse(readFileSync(join(home, ".config", "magpie", "gateway.json"), "utf8"));
-    return gatewayURLFromAddr(payload?.addr);
-  } catch {
-    return "";
+function gatewayConfigPaths(home, env) {
+  const paths = [];
+  const seen = new Set();
+  const add = (base, ...parts) => {
+    const root = String(base || "").trim();
+    if (!root) return;
+    const file = join(root, ...parts);
+    if (seen.has(file)) return;
+    seen.add(file);
+    paths.push(file);
+  };
+  // Magpie is started with a custom XDG_CONFIG_HOME by dsh-magpie. A normal
+  // Magpie install keeps the file under $HOME/.config instead.
+  add(env?.XDG_CONFIG_HOME, "magpie", "gateway.json");
+  add(env?.MAGPIE_CONFIG_DIR, "gateway.json");
+  add(home, ".config", "magpie", "gateway.json");
+  return paths;
+}
+
+export function gatewayURLFromFile(home = process.env.HOME, env = process.env) {
+  for (const file of gatewayConfigPaths(home, env)) {
+    try {
+      const payload = JSON.parse(readFileSync(file, "utf8"));
+      const url = gatewayURLFromAddr(payload?.addr);
+      if (url) return url;
+    } catch {
+      // Try the next candidate. The file can be absent during a first boot.
+    }
   }
+  return "";
+}
+
+// localGatewayURL is the local gateway address the plugin treats as its own:
+// the configured file, else the address dsh-magpie passed before that file
+// existed. Only local configuration counts here, not ARMOR_UPSTREAM_*.
+export function localGatewayURL(home = process.env.HOME, env = process.env) {
+  return gatewayURLFromFile(home, env)
+    || gatewayURLFromAddr(env?.MAGPIE_ADDR)
+    || DEFAULT_GATEWAY_URL;
 }
 
 export function resolveGatewayURL({ home = process.env.HOME, env = process.env } = {}) {
@@ -39,7 +70,16 @@ export function resolveGatewayURL({ home = process.env.HOME, env = process.env }
     const port = String(env.ARMOR_UPSTREAM_PORT || "3425").trim();
     return `http://${host}:${port}/v1`;
   }
-  return gatewayURLFromFile(home) || DEFAULT_GATEWAY_URL;
+  const fromFile = gatewayURLFromFile(home, env);
+  if (fromFile) return fromFile;
+  // dsh-magpie also passes the current gateway address as MAGPIE_ADDR. Keep
+  // it as a fallback for the first boot, before gateway.json is written.
+  const magpieAddr = String(env.MAGPIE_ADDR || "").trim();
+  if (magpieAddr) {
+    const url = gatewayURLFromAddr(magpieAddr);
+    if (url) return url;
+  }
+  return DEFAULT_GATEWAY_URL;
 }
 
 export function normalizeGatewayURL(value, fallback = DEFAULT_GATEWAY_URL) {
