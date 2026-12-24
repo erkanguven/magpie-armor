@@ -6,7 +6,19 @@
   try { theme = await window.magpie?.ready; } catch {}
   try {
     const s = window.magpie?.service;
-    if (typeof s === "string" && /^https?:\/\//.test(s)) service = s;
+    if (typeof s === "string" && s.trim()) {
+      const trimmed = s.trim();
+      if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith("/")) {
+        let resolved = new URL(trimmed, location.href);
+        const marker = "/_magpie/plugin/";
+        const idx = location.pathname.indexOf(marker);
+        if (idx > 0 && resolved.origin === location.origin && resolved.pathname.startsWith("/_magpie/service/")) {
+          const mountPrefix = location.pathname.slice(0, idx);
+          resolved = new URL(mountPrefix + resolved.pathname + resolved.search + resolved.hash, location.origin);
+        }
+        service = resolved.href;
+      }
+    }
   } catch {}
   try {
     const o = await window.magpie?.options?.get?.();

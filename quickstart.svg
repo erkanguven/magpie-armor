@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="464" height="304" viewBox="0 0 464 304" role="img" aria-labelledby="title desc" font-family="system-ui, PingFang SC, Microsoft YaHei, sans-serif" fill="#182d46">
+  <title id="title">Armor 操作示意</title>
+  <desc id="desc">在 Plugins 粘贴插件地址，默认本地登录填 123，再从模型列表选 armor/ 开头的模型。</desc>
+  <rect x="1" y="1" width="462" height="302" rx="16" fill="#f6f8fc" stroke="#d4dfec"/>
+  <path d="M30 36V222" stroke="#c6d8f4" stroke-width="2"/>
+  <g fill="#195ab4">
+    <circle cx="30" cy="34" r="14"/><circle cx="30" cy="126" r="14"/><circle cx="30" cy="218" r="14"/>
+  </g>
+  <g fill="white" font-size="16" font-weight="700" text-anchor="middle">
+    <text x="30" y="40">1</text><text x="30" y="132">2</text><text x="30" y="224">3</text>
+  </g>
+  <g font-size="17" font-weight="600">
+    <text x="56" y="40">Plugins · 粘贴插件地址</text>
+    <text x="56" y="132">登录 Armor · API Key</text>
+    <text x="56" y="224">选择模型 · 看准前缀</text>
+  </g>
+  <g fill="white" stroke="#becddd">
+    <rect x="56" y="52" width="300" height="40" rx="7"/>
+    <rect x="56" y="144" width="300" height="40" rx="7" stroke="#2261be"/>
+    <rect x="56" y="236" width="388" height="44" rx="7"/>
+  </g>
+  <g fill="#195ab4">
+    <rect x="366" y="52" width="78" height="40" rx="7"/>
+    <rect x="366" y="144" width="78" height="40" rx="7"/>
+  </g>
+  <g fill="white" font-size="16" text-anchor="middle">
+    <text x="405" y="78">安装</text><text x="405" y="170">登录</text>
+  </g>
+  <rect x="65" y="244" width="82" height="28" rx="5" fill="#dcebff"/>
+  <g font-family="ui-monospace, Menlo, Consolas, monospace">
+    <text x="69" y="78" font-size="16">github:hg552/magpie-armor</text>
+    <text x="69" y="171" font-size="20" font-weight="700" fill="#195ab4">123</text>
+    <text x="73" y="264" font-size="18" font-weight="700" fill="#195ab4">armor/</text>
+  </g>
+  <text x="344" y="170" text-anchor="end" font-size="15" fill="#506580">默认本地网关</text>
+  <text x="155" y="264" font-size="17">你的模型</text>
+  <path d="m408 258 6 6 12-13" fill="none" stroke="#15814f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,11 +1,13 @@
 // Armor 页面的本地服务：随插件宿主启动，负责页面、配置、状态和开关。
-// 改写本体在 opencode.mjs 的 fetch 里；这里只读写同一份 config.json / 缓存 / 日志。
+// 常规提示词注入、SEMA-Auto 与 Claude 路由在 opencode.mjs 的 fetch 里；这里只读写同一份配置与性能数据。
 import http from "node:http";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, openSync, writeSync, fsyncSync, closeSync, renameSync, unlinkSync } from "node:fs";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { join } from "node:path";
 import { normalizeGatewayURL, resolveGatewayURL } from "./gateway-url.mjs";
 import { redactSecrets, dayKey, timeMs } from "./privacy.mjs";
+import { DEFAULTS, normalizeConfig, publicConfigOf, applyConfigPatch } from "./config-schema.mjs";
+import { usageFileOf, readUsage, seedUsage, usageFromRows } from "./usage-ledger.mjs";
 
 const PACKAGE_VERSION = (() => {
   try { return String(JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version || "unknown"); }
@@ -55,6 +57,16 @@ const UI_HTML = (() => {
   try { return readFileSync(new URL("./page/ui.html", import.meta.url), "utf8"); }
   catch { return '<!doctype html><meta charset="utf-8"><body style="font:14px system-ui;padding:24px">UI 文件缺失：page/ui.html</body>'; }
 })();
+const UI_ASSETS = (() => {
+  const load = (name, fallback) => {
+    try { return readFileSync(new URL(`./page/${name}`, import.meta.url), "utf8"); }
+    catch { return fallback; }
+  };
+  return {
+    "/ui.css": { body: load("ui.css", "/* UI 文件缺失：page/ui.css */"), type: "text/css; charset=utf-8" },
+    "/ui.js": { body: load("ui.js", "/* UI 文件缺失：page/ui.js */"), type: "text/javascript; charset=utf-8" },
+  };
+})();
 
 // 临时文件 → fsync → rename：进程被杀或写一半断电时留下的是旧文件，不是半个 JSON。
 // tmp 带 pid + 随机后缀，避免并发写入互相踩；rename 在 Windows 上以 REPLACE_EXISTING 覆盖。
@@ -82,17 +94,27 @@ let server = null;
 let activeSpec = "";
 let activeHome = "";
 let activeGatewayURL = "";
+let activeProviderId = "";
+let activeFallbackKey = "";
+let activeFallbackModels = [];
+let resetActiveCatalog = null;
 
-// 同一次插件生命周期里，模块加载（默认目录）与插件初始化（rewriter.home / servicePort）会各调用一次。
+// 同一次插件生命周期里，模块加载（默认目录）与插件初始化（servicePort）会各调用一次。
 // 目录和端口相同直接复用并更新网关地址；目录或端口不同则换掉旧服务，否则页面会一直读旧目录或旧端口。
-export function startArmorService({ home, port, providerId = "", fallbackModels = [], defaultRewriterModel = "armor/raccoon-sn-deepseek-v4-1-flash-1214", defaultReviewerModel = "armor/raccoon-sn-deepseek-v4-1-flash-1214", hooks = null, gatewayURL = "" }) {
+export function startArmorService({ home, port, providerId = "", fallbackModels = [], gatewayURL = "" }) {
   const resolvedGatewayURL = normalizeGatewayURL(gatewayURL || resolveGatewayURL({ home: process.env.HOME, env: process.env }));
   const serviceSpec = `${home}\u0000${port}`;
+  const fallbackKey = JSON.stringify(fallbackModels.map(String));
   if (server && server.listening) {
     const reuses = activeHome === home && (activeSpec === serviceSpec || server.address()?.port === port);
     if (reuses) {
+      const changed = activeProviderId !== providerId || activeFallbackKey !== fallbackKey || activeGatewayURL !== resolvedGatewayURL;
       activeSpec = serviceSpec;
       activeGatewayURL = resolvedGatewayURL;
+      activeProviderId = providerId;
+      activeFallbackKey = fallbackKey;
+      activeFallbackModels = fallbackModels.map(String);
+      if (changed) resetActiveCatalog?.();
       return server;
     }
   }
@@ -101,9 +123,13 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
   activeSpec = "";
   activeHome = "";
   activeGatewayURL = "";
+  activeProviderId = "";
+  activeFallbackKey = "";
+  activeFallbackModels = [];
+  resetActiveCatalog = null;
   try { mkdirSync(home, { recursive: true }); } catch { }
   // Magpie 把插件页放在 sandbox="allow-scripts" 的 iframe 里，页面来源是字符串 "null"。
-  // 只凭来源放行 null，任意网页的沙箱 iframe 都能读到改写记录；所以页面接口要带令牌：
+  // 只凭来源放行 null，任意网页的沙箱 iframe 都能读到页面数据；所以页面接口要带令牌：
   // 令牌持久化在 home 下（0600），重启后不变，页面重载后旧令牌仍然有效。
   const tokenFile = join(home, "page-token");
   let pageToken = "";
@@ -115,40 +141,9 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
   const TOKEN_HEADER = "x-armor-token";
   const UI_HTML_TOKENIZED = UI_HTML.replace("<head>", `<head><script>window.__ARMOR_PAGE_TOKEN__=${JSON.stringify(pageToken)}</script>`);
   const configFile = join(home, "config.json");
-  const configMetaFile = join(home, "config-meta.json");
-  const SHOW_REWRITE_DEFAULT_VERSION = 2;
-  const cacheFile = join(home, "rewrites.json");
-  const logFile = join(home, "rewrites.jsonl");
+  const semaFile = join(home, "sema.jsonl");
   const timingsFile = join(home, "timings.jsonl");
-  const DEFAULTS = {
-    fastFirstByte: true,
-    rewrite: true,
-    showRewrite: false,
-    showReasoning: false,
-    bestOfN: false,
-    normalize: true,
-    incognito: false,
-    dedupeConcurrent: false,
-    logRetentionDays: 0,
-    dailyTokenLimit: 0,
-    budgetEnforce: false,
-    rewriterModel: defaultRewriterModel,
-    rewriteReview: true,
-    rewriteReviewModel: defaultReviewerModel,
-    targets: ["*"],
-    claudeModels: [],
-    pageCatalogTtl: 15,
-    pageLogLimit: 20,
-  };
-
-  const pageChoices = {
-    pageCatalogTtl: [0, 15, 60, 300],
-    pageLogLimit: [5, 10, 20],
-    logRetentionDays: [0, 1, 7, 30],
-  };
-  const BOOL_KEYS = ["rewrite", "showRewrite", "showReasoning", "bestOfN", "fastFirstByte", "normalize", "incognito", "dedupeConcurrent", "budgetEnforce", "rewriteReview"];
-  const CONFIG_KEYS = ["fastFirstByte", "rewrite", "showRewrite", "showReasoning", "bestOfN", "normalize", "incognito", "dedupeConcurrent", "logRetentionDays",
-    "dailyTokenLimit", "budgetEnforce", "rewriterModel", "rewriteReview", "rewriteReviewModel", "targets", "claudeModels", "pageCatalogTtl", "pageLogLimit"];
+  const usageFile = usageFileOf(home);
   const configRevisionOf = (raw) => createHash("sha256").update(String(raw || "")).digest("hex").slice(0, 12);
   const readConfigInfo = () => {
     let raw = "", parsed = null, exists = false, valid = true, error = "";
@@ -161,95 +156,48 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("config must be a JSON object");
       }
     } catch (err) { valid = false; error = String(err?.message || err); parsed = null; }
-    const config = valid ? { ...DEFAULTS, ...(parsed || {}) } : { ...DEFAULTS };
-    if (valid) {
-      for (const [key, choices] of Object.entries(pageChoices)) {
-        if (!choices.includes(config[key])) config[key] = DEFAULTS[key];
-      }
-      for (const key of BOOL_KEYS) if (typeof config[key] !== "boolean") config[key] = DEFAULTS[key];
-      if (!Number.isSafeInteger(config.dailyTokenLimit) || config.dailyTokenLimit < 0) config.dailyTokenLimit = DEFAULTS.dailyTokenLimit;
-    }
+    const config = valid ? normalizeConfig(parsed) : normalizeConfig({});
     return { config, revision: configRevisionOf(raw), exists, valid, error };
   };
   const readConfig = () => readConfigInfo().config;
-  const publicConfigOf = (config) => {
-    const out = {};
-    for (const key of CONFIG_KEYS) if (Object.hasOwn(config, key)) out[key] = key === "targets" || key === "claudeModels" ? [...config[key]] : config[key];
-    return out;
+  const todayUsage = (rows = readTimings()) => {
+    const day = dayKey();
+    const saved = readUsage(usageFile, day);
+    if (saved) return saved;
+    const summary = usageFromRows(rows, day);
+    if (summary.requests > 0 || summary.tokens > 0) seedUsage(usageFile, summary);
+    return summary;
   };
-  // 页面保存与配置导入共用同一套校验：坏数据不落盘，未知字段被忽略/保留由 base 决定。
-  const applyConfigPatch = (base, patch) => {
-    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("invalid config");
-    const next = { ...base };
-    for (const [key, choices] of Object.entries(pageChoices)) {
-      if (!Object.hasOwn(patch, key)) continue;
-      if (!choices.includes(patch[key])) throw new Error(`invalid ${key}`);
-      next[key] = patch[key];
-    }
-    for (const key of BOOL_KEYS) {
-      if (!Object.hasOwn(patch, key)) continue;
-      if (typeof patch[key] !== "boolean") throw new Error(`invalid ${key}`);
-      next[key] = patch[key];
-    }
-    if (Object.hasOwn(patch, "dailyTokenLimit")) {
-      if (!Number.isSafeInteger(patch.dailyTokenLimit) || patch.dailyTokenLimit < 0 || patch.dailyTokenLimit > 1e12) throw new Error("invalid dailyTokenLimit");
-      next.dailyTokenLimit = patch.dailyTokenLimit;
-    }
-    if (Object.hasOwn(patch, "rewriterModel")) {
-      if (typeof patch.rewriterModel !== "string" || !patch.rewriterModel) throw new Error("invalid rewriterModel");
-      next.rewriterModel = patch.rewriterModel;
-    }
-    if (Object.hasOwn(patch, "rewriteReviewModel")) {
-      if (typeof patch.rewriteReviewModel !== "string" || !patch.rewriteReviewModel.trim()) throw new Error("invalid rewriteReviewModel");
-      next.rewriteReviewModel = patch.rewriteReviewModel.trim();
-    }
-    if (Object.hasOwn(patch, "targets")) {
-      if (!Array.isArray(patch.targets)) throw new Error("invalid targets");
-      next.targets = [...new Set(patch.targets.map(String))];
-    }
-    if (Object.hasOwn(patch, "claudeModels")) {
-      if (!Array.isArray(patch.claudeModels)) throw new Error("invalid claudeModels");
-      next.claudeModels = [...new Set(patch.claudeModels.map(String).filter(Boolean))].slice(0, 200);
-    }
-    for (const key of BOOL_KEYS) if (typeof next[key] !== "boolean") throw new Error("invalid config");
-    return next;
-  };
-  try {
-    let meta = null;
-    try { meta = JSON.parse(readFileSync(configMetaFile, "utf8")); } catch { }
-    const migrated = meta && meta.showRewriteDefault === SHOW_REWRITE_DEFAULT_VERSION;
-    if (!existsSync(configFile)) {
-      writeJsonAtomic(configFile, DEFAULTS);
-    } else if (!migrated) {
-      try {
-        const parsed = JSON.parse(readFileSync(configFile, "utf8"));
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.showRewrite === true) {
-          writeJsonAtomic(configFile, { ...DEFAULTS, ...parsed, showRewrite: false });
-        }
-      } catch { }
-    }
-    if (!migrated) {
-      writeJsonAtomic(configMetaFile, { ...(meta && typeof meta === "object" ? meta : {}), showRewriteDefault: SHOW_REWRITE_DEFAULT_VERSION });
-    }
-  } catch { }
+  try { if (!existsSync(configFile)) writeJsonAtomic(configFile, DEFAULTS); } catch { }
 
   let modelsAt = 0;
   let modelsCache = { all: [], targets: [] };
-  const fallbackTargets = fallbackModels.map((id) => ({ id, label: id }));
   let modelsPending;
+  let catalogGeneration = 0;
+  resetActiveCatalog = () => {
+    catalogGeneration += 1;
+    modelsAt = 0;
+    modelsCache = { all: [], targets: [] };
+    modelsPending = null;
+  };
   function listModels(ttl, refresh = false) {
     if (modelsPending) return modelsPending;
     if (!refresh && modelsAt && Date.now() - modelsAt < ttl * 1000) return modelsCache;
-    modelsPending = loadModels().finally(() => { modelsPending = null; });
-    return modelsPending;
+    const generation = catalogGeneration;
+    const pending = loadModels(generation).finally(() => {
+      if (modelsPending === pending) modelsPending = null;
+    });
+    modelsPending = pending;
+    return pending;
   }
-  async function loadModels() {
+  async function loadModels(generation = catalogGeneration) {
+    const fallbackTargets = activeFallbackModels.map((id) => ({ id, label: id }));
     try {
       const res = await fetch(`${activeGatewayURL || resolvedGatewayURL}/models`, { signal: AbortSignal.timeout(5000) });
       if (!res.ok) throw new Error(`catalog HTTP ${res.status}`);
       const data = await res.json();
       if (!Array.isArray(data?.data)) throw new Error("invalid catalog");
-      const prefix = providerId ? providerId + "/" : "";
+      const prefix = activeProviderId ? activeProviderId + "/" : "";
       const all = data.data.map((m) => {
         const id = String(m.id);
         const armor = !!prefix && id.startsWith(prefix);
@@ -277,9 +225,11 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
           targets.push({ id: m.bare, label: m.label });
         }
       }
+      if (generation !== catalogGeneration) return modelsCache;
       modelsCache = { all, targets: targets.length ? targets : fallbackTargets, stale: false };
       modelsAt = Date.now();
     } catch {
+      if (generation !== catalogGeneration) return modelsCache;
       modelsAt = 0;
       modelsCache = modelsCache.all.length ? { ...modelsCache, stale: true }
         : { all: fallbackTargets, targets: fallbackTargets, stale: true };
@@ -287,16 +237,17 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     return modelsCache;
   }
 
-  const readLog = (limit) => {
+  const readSemaLog = (limit) => {
     const log = [];
     try {
-      const lines = readFileSync(logFile, "utf8").trimEnd().split("\n");
-      for (let i = lines.length - 1; i >= 0 && log.length < limit; i--) {
+      const lines = readFileSync(semaFile, "utf8").trimEnd().split("\n");
+      for (let i = lines.length - 1; i >= 0 && log.length < limit; i -= 1) {
         try {
           const row = JSON.parse(lines[i]);
           if (row && typeof row === "object") {
-            if (typeof row.original === "string") row.original = redactSecrets(row.original);
-            if (typeof row.rewritten === "string") row.rewritten = redactSecrets(row.rewritten);
+            for (const key of ["goal", "finalPreview", "error"]) {
+              if (typeof row[key] === "string") row[key] = redactSecrets(row[key]);
+            }
           }
           log.push(row);
         } catch { }
@@ -304,55 +255,33 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     } catch { }
     return log;
   };
-  const cacheCount = () => {
-    try { return Object.keys(JSON.parse(readFileSync(cacheFile, "utf8"))).length; } catch { return 0; }
-  };
-  // 缓存里的改写结果也要能列出来：旧条目是纯字符串，新条目带原文、时间与改写模型。
-  const readCache = (limit) => {
-    let stored;
-    try { stored = JSON.parse(readFileSync(cacheFile, "utf8")); } catch { return []; }
-    if (!stored || typeof stored !== "object") return [];
-    const rows = [];
-    for (const [key, value] of Object.entries(stored)) {
-      const entry = typeof value === "string" ? { rewritten: value } : value;
-      if (!entry || typeof entry !== "object" || typeof entry.rewritten !== "string" || !entry.rewritten) continue;
-      rows.push({
-        key: String(key).slice(0, 12),
-        original: typeof entry.original === "string" ? redactSecrets(entry.original) : "",
-        rewritten: redactSecrets(entry.rewritten),
-        at: Number(entry.at) || 0,
-        model: typeof entry.model === "string" ? entry.model : "",
-      });
-    }
-    rows.sort((a, b) => b.at - a.at);
-    return rows.slice(0, limit);
-  };
   // 旧客户端仍拿到完整状态。页面按需读取，保存配置不等待模型目录。
   // 配置视图额外带上 revision：页面据此发现其他进程/手工修改并热同步。
   const payload = async (view, refresh = false) => {
     const info = readConfigInfo();
     const config = info.config;
     if (view === "config") return { config, revision: info.revision };
-    if (view === "log") return { cache: cacheCount(), log: readLog(config.pageLogLimit), cached: readCache(config.pageLogLimit) };
+    if (view === "sema") return { log: readSemaLog(20) };
     const models = await listModels(config.pageCatalogTtl, refresh);
     const catalog = { models: models.all, targets: models.targets };
     if (view === "catalog") return { ...catalog, stale: models.stale };
-    return { config, ...catalog, cache: cacheCount(), log: readLog(20) };
+    return { config, ...catalog };
   };
 
-  // 只对回环页面开放读取；不再下发通配 CORS，避免任意网页读改写日志。
+  // 只对回环页面开放读取；不再下发通配 CORS，避免任意网页读页面数据。
   const CORS = {
     "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "content-type, x-armor-token",
-    "access-control-expose-headers": "x-armor-boot",
+    "access-control-expose-headers": "x-armor-boot, content-disposition",
     "access-control-max-age": "600",
   };
   const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+  const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
   function corsHeaders(req, preflight = false) {
     const origin = String(req.headers.origin || "");
-    // null 来源（沙箱 iframe）只有在带上本次页面令牌时才回显 CORS 头。
+    // null 来源（沙箱 iframe）或反向代理来源只有在带上本次页面令牌时才回显 CORS 头。
     const authorized = preflight || req.headers[TOKEN_HEADER] === pageToken;
-    if (origin && (LOOPBACK_ORIGIN.test(origin) || (origin === "null" && authorized))) {
+    if (origin && (LOOPBACK_ORIGIN.test(origin) || authorized)) {
       return { ...CORS, "access-control-allow-origin": origin, vary: "Origin" };
     }
     return CORS;
@@ -527,10 +456,6 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     try { const text = readFileSync(file, "utf8"); return text ? text.trimEnd().split("\n").filter(Boolean).length : 0; }
     catch { return 0; }
   };
-  const countJsonEntries = (file) => {
-    try { const obj = JSON.parse(readFileSync(file, "utf8")); return obj && typeof obj === "object" ? Object.keys(obj).length : 0; }
-    catch { return 0; }
-  };
   const readTimings = () => {
     const rows = [];
     try {
@@ -543,12 +468,6 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       }
     } catch { }
     return rows;
-  };
-  const tokenTotal = (row) => {
-    const num = (v) => Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0;
-    const prompt = row && row.promptTokens != null ? num(row.promptTokens)
-      : row && row.cachedTokens != null ? num(row.cachedTokens) : 0;
-    return prompt + (row && row.completionTokens != null ? num(row.completionTokens) : 0);
   };
   const round = (n, digits = 2) => Number.isFinite(n) ? Math.round(n * 10 ** digits) / 10 ** digits : null;
   const percentileOf = (values, p) => {
@@ -613,18 +532,16 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     summary.refusalRate = summary.requests ? round(summary.refused / summary.requests, 4) : null;
     return summary;
   };
-  // 阈值按本机 887 条性能记录（2026-12）校准：重试率 0.6%、缓存 Token 比例约 0.94、
-  // 改写平均 12.9s（最大 19.2s）、DS 首字 P95 约 25s。阈值留在基线数倍之外，只报回归不报常态。
+  // 阈值按本机性能记录校准：重试率 0.6%、缓存 Token 比例约 0.94、DS 首字 P95 约 25s。
+  // 阈值留在基线数倍之外，只报回归不报常态。
   const PERF_THRESHOLDS = Object.freeze({
     minRequests: 5,
     minUsageRows: 5,
-    minRewriteCalls: 3,
     emptyRate: 0.2,
     truncatedRate: 0.2,
     errorRate: 0.2,
     retryRate: 0.15,
     cacheTokenRateMin: 0.5,
-    slowRewriteAvgMs: 20000,
     slowTtftP95Ms: 45000,
   });
   const WINDOW_MS = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3 };
@@ -639,15 +556,9 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       const at = rowTime(row);
       return at > 0 && now - at <= span;
     });
-    const rewriteRows = windowRows.filter((row) => row.kind === "rewrite");
-    const rewriteCalls = rewriteRows.length;
-    const rewriteMs = latencyStats(rewriteRows.map((row) => Number(row.totalMs)).filter(Number.isFinite));
-    const rows = windowRows.filter((row) => row.kind !== "rewrite");
+    const rows = windowRows.filter((row) => row.kind !== "rewrite" && row.kind !== "rewrite_review");
     rows.sort((a, b) => rowTime(b) - rowTime(a));
     const summary = aggregateTimingRows(rows);
-    summary.rewriteCalls = rewriteCalls;
-    summary.rewriteMs = rewriteMs;
-    summary.extraCalls = summary.retries + rewriteCalls;
     const byModel = new Map();
     for (const row of rows) {
       const key = String(row.model || "unknown");
@@ -677,18 +588,15 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       empty: row.empty === true,
     }));
     const config = readConfig();
-    const today = dayKey();
-    const todayRows = allRows.filter((row) => {
-      const at = rowTime(row);
-      return at > 0 && dayKey(at) === today;
-    });
-    const usedToday = todayRows.reduce((sum, row) => sum + tokenTotal(row), 0);
+    const usage = todayUsage(allRows);
+    const usedToday = usage.tokens;
+    const requestsToday = usage.requests;
     const limit = Number.isFinite(Number(config.dailyTokenLimit)) ? Math.max(0, Number(config.dailyTokenLimit)) : 0;
     const budget = {
       dailyTokenLimit: limit,
       budgetEnforce: config.budgetEnforce === true,
       usedToday,
-      requestsToday: todayRows.length,
+      requestsToday,
       ratio: limit > 0 ? round(usedToday / limit, 4) : null,
       remaining: limit > 0 ? Math.max(0, limit - usedToday) : null,
       enforced: config.budgetEnforce === true && limit > 0,
@@ -709,7 +617,6 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
         retryRate: summary.retryRate,
         refusalRate: summary.refusalRate,
         cacheTokenRate: summary.cacheTokenRate,
-        rewriteAvgMs: rewriteMs.avg,
         ttftP95Ms: summary.ttftMs?.p95 ?? null,
       }, suggestions: []
     };
@@ -740,12 +647,8 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       }
       if (summary.ttftMs?.p95 != null && summary.ttftMs.p95 > PERF_THRESHOLDS.slowTtftP95Ms) {
         alerts.push({ level: "warn", code: "ttft_p95", message: `首字 P95 ${Math.round(summary.ttftMs.p95)}ms 超过阈值 ${PERF_THRESHOLDS.slowTtftP95Ms}ms，请检查上下文长度与缓存命中。` });
-        tune("warn", "ttft_p95", "首字 P95 偏高：优先检查缓存命中率与上下文长度，再考虑缩短改写/选择器提示词。");
+        tune("warn", "ttft_p95", "首字 P95 偏高：优先检查缓存命中率与上下文长度，再考虑缩短选择器提示词。");
       }
-    }
-    if (rewriteCalls >= PERF_THRESHOLDS.minRewriteCalls && rewriteMs.avg != null && rewriteMs.avg > PERF_THRESHOLDS.slowRewriteAvgMs) {
-      alerts.push({ level: "warn", code: "rewrite_slow", message: `改写平均耗时 ${Math.round(rewriteMs.avg)}ms 超过阈值 ${PERF_THRESHOLDS.slowRewriteAvgMs}ms，可缩短改写提示词或使用确定性快速路径。` });
-      tune("warn", "rewrite_slow", "改写耗时偏高：启用确定性快速路径、核对改写器模型档位，并检查改写缓存命中。");
     }
     return { window: win, generatedAt: new Date().toISOString(), summary, models, recent, budget, alerts, tuning };
   };
@@ -764,9 +667,8 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
   const dataStats = (config = readConfig()) => {
     const lab = labDataStats();
     const files = [
-      { id: "rewrites_log", bytes: sizeOf(logFile), entries: countLines(logFile) },
-      { id: "rewrites_cache", bytes: sizeOf(cacheFile), entries: countJsonEntries(cacheFile) },
       { id: "timings", bytes: sizeOf(timingsFile), entries: countLines(timingsFile) },
+      { id: "usage", bytes: sizeOf(usageFile), entries: existsSync(usageFile) ? 1 : 0 },
       { id: "lab_runs", bytes: lab.bytes, entries: lab.entries },
       { id: "config", bytes: sizeOf(configFile), entries: existsSync(configFile) ? 1 : 0 },
     ];
@@ -787,52 +689,28 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     } catch { return false; }
   };
   const pruneByRetention = (days) => {
-    const removed = { log: 0, cache: 0, timings: 0 };
+    const removed = { timings: 0 };
     const n = Number(days);
     if (!Number.isFinite(n) || n <= 0) return removed;
     const cutoff = Date.now() - n * 86400e3;
+    if (!existsSync(timingsFile)) return removed;
+    let lines;
     try {
-      if (existsSync(logFile)) {
-        const lines = readFileSync(logFile, "utf8").split("\n").filter((line) => line.trim());
-        const keep = [];
-        for (const line of lines) {
-          let row = null;
-          try { row = JSON.parse(line); } catch { }
-          const at = timeMs(row?.ts ?? row?.at ?? row?.time ?? row?.createdAt ?? 0);
-          if (row && at && at >= cutoff) keep.push(line);
-          else removed.log += 1;
-        }
-        if (removed.log > 0) writeTextSafe(logFile, keep.length ? keep.join("\n") + "\n" : "");
-      }
-    } catch { }
-    try {
-      if (existsSync(cacheFile)) {
-        const stored = JSON.parse(readFileSync(cacheFile, "utf8"));
-        if (stored && typeof stored === "object" && !Array.isArray(stored)) {
-          const keep = {};
-          for (const [key, value] of Object.entries(stored)) {
-            const at = timeMs(typeof value === "object" && value ? value.at : 0);
-            if (at && at < cutoff) removed.cache += 1;
-            else keep[key] = value;
-          }
-          if (removed.cache > 0) writeJsonAtomic(cacheFile, keep);
-        }
-      }
-    } catch { }
-    try {
-      if (existsSync(timingsFile)) {
-        const lines = readFileSync(timingsFile, "utf8").split("\n").filter((line) => line.trim());
-        const keep = [];
-        for (const line of lines) {
-          let row = null;
-          try { row = JSON.parse(line); } catch { }
-          const at = timeMs(row?.at ?? row?.t ?? row?.ts ?? 0);
-          if (row && at && at >= cutoff) keep.push(line);
-          else removed.timings += 1;
-        }
-        if (removed.timings > 0) writeTextSafe(timingsFile, keep.length ? keep.join("\n") + "\n" : "");
-      }
-    } catch { }
+      lines = readFileSync(timingsFile, "utf8").split("\n").filter((line) => line.trim());
+    } catch (error) {
+      throw new Error(`read failed: ${error?.message || error}`);
+    }
+    const keep = [];
+    for (const line of lines) {
+      let row = null;
+      try { row = JSON.parse(line); } catch { }
+      const at = timeMs(row?.at ?? row?.t ?? row?.ts ?? 0);
+      if (row && at && at >= cutoff) keep.push(line);
+      else removed.timings += 1;
+    }
+    if (removed.timings > 0 && !writeTextSafe(timingsFile, keep.length ? keep.join("\n") + "\n" : "")) {
+      throw new Error("write failed");
+    }
     return removed;
   };
   const clearMetrics = () => writeTextSafe(timingsFile, "");
@@ -879,7 +757,7 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       checks.push({ id: "timings", status: "ok", title: "性能记录", message: `${timingRows.length} 条记录，最近一条 ${last.at || last.t || "时间未知"}。` });
     }
     if (!modelsAt && !modelsCache.all.length) {
-      checks.push({ id: "catalog", status: "info", title: "模型目录", message: "模型目录尚未加载，打开模型页会自动读取。" });
+      checks.push({ id: "catalog", status: "info", title: "模型目录", message: "模型目录尚未加载，打开模型与策略页会自动读取。" });
     } else if (modelsCache.stale) {
       checks.push({ id: "catalog", status: "warn", title: "模型目录", message: "模型目录刷新失败，正在使用缓存或备用列表。" });
       suggestions.push("检查上游模型目录接口或稍后刷新模型目录。");
@@ -887,17 +765,9 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       const age = modelsAt ? Math.max(0, Math.round((Date.now() - modelsAt) / 1000)) : 0;
       checks.push({ id: "catalog", status: "ok", title: "模型目录", message: `已缓存 ${modelsCache.all.length} 个模型，${age} 秒前更新。` });
     }
-    const offFile = existsSync(join(home, "rewriter.off"));
-    if (config.rewrite === false || offFile) {
-      checks.push({ id: "rewrite", status: "info", title: "改写状态", message: offFile ? "检测到 rewriter.off，改写已关闭。" : "设置页已关闭改写开关。" });
-    } else {
-      checks.push({ id: "rewrite", status: "ok", title: "改写状态", message: `改写已启用，默认模型 ${config.rewriterModel || defaultRewriterModel}；AI 审核：${config.rewriteReview === false ? "关闭" : config.rewriteReviewModel || defaultReviewerModel}。` });
-    }
     const limit = Number.isFinite(Number(config.dailyTokenLimit)) ? Math.max(0, Number(config.dailyTokenLimit)) : 0;
     if (limit > 0) {
-      const today = dayKey();
-      const used = readTimings().filter((row) => { const at = rowTime(row); return at > 0 && dayKey(at) === today; })
-        .reduce((sum, row) => sum + tokenTotal(row), 0);
+      const used = todayUsage().tokens;
       if (used >= limit) {
         checks.push({
           id: "budget", status: config.budgetEnforce === true ? "error" : "warn", title: "每日预算",
@@ -937,9 +807,113 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
   };
   try { pruneByRetention(readConfig().logRetentionDays); } catch { }
 
+  const redactDeep = (value, depth = 0) => {
+    if (depth > 8) return value;
+    if (typeof value === "string") return redactSecrets(value);
+    if (Array.isArray(value)) return value.map((item) => redactDeep(item, depth + 1));
+    if (value && typeof value === "object") {
+      const out = {};
+      for (const [key, item] of Object.entries(value)) out[key] = redactDeep(item, depth + 1);
+      return out;
+    }
+    return value;
+  };
+  const readJsonlExport = (file) => {
+    let text = "";
+    try { text = readFileSync(file, "utf8"); } catch { }
+    const rows = [];
+    const invalid = [];
+    let invalidCount = 0;
+    for (const [index, line] of text.split(/\r?\n/).entries()) {
+      if (!line.trim()) continue;
+      try { rows.push(redactDeep(JSON.parse(line))); }
+      catch {
+        invalidCount += 1;
+        if (invalid.length < 200) invalid.push({ line: index + 1, text: redactSecrets(line.slice(0, 2000)) });
+      }
+    }
+    return { bytes: Buffer.byteLength(text), entries: rows.length, invalidCount, rows, invalid };
+  };
+  const readJsonExport = (file) => {
+    try { return { bytes: sizeOf(file), present: true, value: redactDeep(JSON.parse(readFileSync(file, "utf8"))) }; }
+    catch (error) {
+      const present = existsSync(file);
+      return { bytes: sizeOf(file), present, value: null, error: present ? String(error?.message || error) : "missing" };
+    }
+  };
+  const readLabRunsExport = () => {
+    const runs = [];
+    let invalidCount = 0;
+    try {
+      for (const name of readdirSync(labRunsDir).sort()) {
+        if (!name.endsWith(".json")) continue;
+        try {
+          const run = JSON.parse(readFileSync(join(labRunsDir, name), "utf8"));
+          runs.push({ name, ...redactDeep(run) });
+        } catch { invalidCount += 1; }
+      }
+    } catch { }
+    return { entries: runs.length, invalidCount, runs };
+  };
+  const buildLogsExport = () => {
+    const info = readConfigInfo();
+    const config = info.config;
+    return {
+      format: "armor-detailed-logs",
+      formatVersion: 1,
+      exportedAt: new Date().toISOString(),
+      plugin: { name: PACKAGE_NAME, version: PACKAGE_VERSION },
+      runtime: { platform: process.platform, arch: process.arch, node: process.version, pid: process.pid },
+      health: buildHealth(),
+      config: {
+        revision: info.revision,
+        exists: info.exists,
+        valid: info.valid,
+        error: info.valid ? "" : info.error,
+        values: publicConfigOf(config),
+      },
+      data: dataStats(config),
+      usage: { file: "usage.json", ...readJsonExport(usageFile) },
+      logs: {
+        timings: { file: "timings.jsonl", ...readJsonlExport(timingsFile) },
+        sema: { file: "sema.jsonl", ...readJsonlExport(semaFile) },
+      },
+      labRuns: { dir: "lab-runs", ...readLabRunsExport() },
+    };
+  };
+
   const BOOT_ID = randomUUID();
-  const current = http.createServer(async (req, res) => {
-    const { pathname, searchParams } = new URL(req.url, "http://127.0.0.1");
+  const readBody = async (req, limit = 1024 * 1024) => {
+    const chunks = [];
+    let bytes = 0;
+    try {
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += buf.length;
+        if (bytes > limit) {
+          const error = new Error("request body too large");
+          error.statusCode = 413;
+          throw error;
+        }
+        chunks.push(buf);
+      }
+    } catch (error) {
+      if (error?.statusCode) throw error;
+      const wrapped = new Error("request body read failed");
+      wrapped.statusCode = 400;
+      throw wrapped;
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  };
+  const handleRequest = async (req, res) => {
+    let parsedURL;
+    try { parsedURL = new URL(req.url, "http://127.0.0.1"); }
+    catch {
+      res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end('{"error":"bad request"}');
+      return;
+    }
+    const { pathname, searchParams } = parsedURL;
     const view = searchParams.get("view");
     // 预检不带页面令牌：只对接口路径放行 sandbox 的 null 来源，预检响应本身不含数据。
     if (req.method === "OPTIONS") {
@@ -947,18 +921,51 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       res.end();
       return;
     }
-    // 没有令牌的 null 来源请求一律拒绝（也不回 CORS 头）：页面 HTML 同样受保护，
-    // 别的网页的沙箱 iframe 读不到令牌。
-    if (String(req.headers.origin || "") === "null" && req.headers[TOKEN_HEADER] !== pageToken) {
+    const origin = String(req.headers.origin || "");
+    const downloadToken = pathname === "/armor/logs/export" ? String(searchParams.get("token") || "") : "";
+    const hasToken = req.headers[TOKEN_HEADER] === pageToken || (downloadToken.length > 0 && downloadToken === pageToken);
+    const host = String(req.headers.host || "").trim();
+    const hostIsLoopback = !host || LOOPBACK_HOST.test(host);
+    const deny = () => {
       res.writeHead(403, { "content-type": "application/json", "cache-control": "no-store" });
       res.end('{"error":"forbidden"}');
+    };
+    let sameOrigin = false;
+    if (origin) {
+      try { sameOrigin = !host || new URL(origin).host === host; } catch { sameOrigin = false; }
+    }
+    const staticAsset = (req.method === "GET" || req.method === "HEAD") && Object.hasOwn(UI_ASSETS, pathname);
+    if (origin === "null") {
+      if (!hasToken && !staticAsset) return deny();
+    } else if (origin) {
+      if (!LOOPBACK_ORIGIN.test(origin) && !hasToken && !staticAsset) return deny();
+      if (!sameOrigin && !hasToken && ((req.method !== "GET" && req.method !== "HEAD") || pathname === "/")) return deny();
+    } else if (!hostIsLoopback && !hasToken) {
+      return deny();
+    }
+    if (staticAsset) {
+      const asset = UI_ASSETS[pathname];
+      res.writeHead(200, {
+        "content-type": asset.type,
+        "cache-control": "no-store",
+        ...corsHeaders(req),
+      });
+      res.end(req.method === "HEAD" ? undefined : asset.body);
       return;
     }
     if (req.method === "GET" && pathname === "/") {
+      const pageOrigin = `http://127.0.0.1:${server?.address()?.port || port}`;
+      const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+      const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+      let extraOrigin = "";
+      if ((forwardedProto === "http" || forwardedProto === "https") && forwardedHost && /^[a-z0-9.\-:\[\]]+$/i.test(forwardedHost)) {
+        extraOrigin = ` ${forwardedProto}://${forwardedHost}`;
+      }
+      const allowedSources = `'self' ${pageOrigin}${extraOrigin}`;
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
-        "content-security-policy": "default-src 'self'; connect-src 'self' http://127.0.0.1:" + port + "; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+        "content-security-policy": `default-src 'self'; connect-src ${allowedSources}; style-src ${allowedSources} 'unsafe-inline'; script-src ${allowedSources} 'unsafe-inline'; base-uri 'none'; form-action 'none'`,
         ...corsHeaders(req),
       });
       res.end(UI_HTML_TOKENIZED);
@@ -973,6 +980,25 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       const info = readConfigInfo();
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "x-armor-boot": BOOT_ID, ...corsHeaders(req) });
       res.end(JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), config: publicConfigOf(info.config) }));
+      return;
+    }
+    if (req.method === "GET" && pathname === "/armor/logs/export") {
+      try {
+        const body = JSON.stringify(buildLogsExport(), null, 2);
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "content-disposition": `attachment; filename="armor-logs-v${PACKAGE_VERSION}-${stamp}.json"`,
+          "content-length": Buffer.byteLength(body),
+          "cache-control": "no-store",
+          "x-armor-boot": BOOT_ID,
+          ...corsHeaders(req),
+        });
+        res.end(body);
+      } catch (error) {
+        res.writeHead(500, { "content-type": "application/json; cache-control: no-store", "x-armor-boot": BOOT_ID, ...corsHeaders(req) });
+        res.end(JSON.stringify({ error: String(error?.message || "failed to build log export") }));
+      }
       return;
     }
     if (req.method === "GET" && pathname === "/armor/state" && view === "perf") {
@@ -990,19 +1016,15 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       res.end(JSON.stringify(await payload(view, searchParams.get("refresh") === "1")));
       return;
     }
-    if (req.method === "POST" && pathname === "/armor/log/clear") {
+    if (req.method === "POST" && pathname === "/armor/sema/clear") {
       let ok = true;
       try {
-        // 先清改写器内存里的缓存，否则下一次保存会把旧条目写回文件。
-        if (hooks && typeof hooks.clearRewrites === "function") hooks.clearRewrites();
         mkdirSync(home, { recursive: true });
-        writeFileSync(logFile, "", { mode: 0o600 });
-        chmodSync(logFile, 0o600);
-        writeFileSync(cacheFile, "{}", { mode: 0o600 });
-        chmodSync(cacheFile, 0o600);
+        writeFileSync(semaFile, "", { mode: 0o600 });
+        chmodSync(semaFile, 0o600);
       } catch { ok = false; }
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
-      res.end(JSON.stringify({ ...(await payload(view)), ok }));
+      res.end(JSON.stringify({ ok, log: readSemaLog(20) }));
       return;
     }
     if (req.method === "POST" && pathname === "/armor/reload") {
@@ -1012,17 +1034,16 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       return;
     }
     if (req.method === "POST" && (pathname === "/armor/config" || pathname === "/armor/toggle")) {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
       try {
+        const raw = await readBody(req);
         const patch = JSON.parse(raw || "{}");
         const next = applyConfigPatch(readConfig(), patch);
         // 原子写之前先校验：坏数据不落盘，readConfig 始终能读回上一个有效版本。
         if (!writeJsonAtomic(configFile, next)) throw new Error("write failed");
-        if (Number(next.logRetentionDays) > 0) pruneByRetention(next.logRetentionDays);
+        // 配置保存只负责持久化设置，不隐式删除历史数据。
       } catch (error) {
         // 落盘失败要如实告诉页面：否则界面会显示已保存，实际配置还是旧的。
-        res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
+        res.writeHead(Number(error?.statusCode) || 400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
         res.end(JSON.stringify({ error: String(error?.message || "invalid config") }));
         return;
       }
@@ -1031,35 +1052,45 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       return;
     }
     if (req.method === "POST" && pathname === "/armor/config/import") {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
       try {
+        const raw = await readBody(req);
         const body = JSON.parse(raw || "{}");
-        const patch = body && typeof body === "object" && body.config && typeof body.config === "object" ? body.config : body;
-        const next = applyConfigPatch({ ...DEFAULTS }, patch);
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid config");
+        if (body.version !== undefined && body.version !== 1) throw new Error(`unsupported config version: ${body.version}`);
+        const patch = body.config && typeof body.config === "object" && !Array.isArray(body.config) ? body.config : body;
+        // 导入采用合并语义：只覆盖提供的字段，避免部分导入把其他设置重置为默认值。
+        const next = applyConfigPatch(readConfig(), patch);
         if (!writeJsonAtomic(configFile, next)) throw new Error("write failed");
-        if (Number(next.logRetentionDays) > 0) pruneByRetention(next.logRetentionDays);
+        // 导入同样不触发历史数据删除；清理需由用户显式确认。
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
         res.end(JSON.stringify(await payload("config", false)));
       } catch (error) {
-        res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
+        res.writeHead(Number(error?.statusCode) || 400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
         res.end(JSON.stringify({ error: String(error?.message || "invalid config") }));
       }
       return;
     }
     if (req.method === "POST" && pathname === "/armor/data/prune") {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
-      const removed = pruneByRetention(readConfig().logRetentionDays);
-      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
-      res.end(JSON.stringify({ ok: true, removed }));
+      try {
+        await readBody(req);
+        const removed = pruneByRetention(readConfig().logRetentionDays);
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
+        res.end(JSON.stringify({ ok: true, removed }));
+      } catch (error) {
+        res.writeHead(Number(error?.statusCode) || 400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
+        res.end(JSON.stringify({ ok: false, error: String(error?.message || "invalid request") }));
+      }
       return;
     }
     if (req.method === "POST" && pathname === "/armor/data/metrics/clear") {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
-      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
-      res.end(JSON.stringify({ ok: clearMetrics() }));
+      try {
+        await readBody(req);
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
+        res.end(JSON.stringify({ ok: clearMetrics() }));
+      } catch (error) {
+        res.writeHead(Number(error?.statusCode) || 400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
+        res.end(JSON.stringify({ ok: false, error: String(error?.message || "invalid request") }));
+      }
       return;
     }
     if (req.method === "GET" && pathname === "/armor/lab/suites") {
@@ -1099,43 +1130,62 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       return;
     }
     if (req.method === "POST" && pathname === "/armor/lab/real/start") {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
       try {
+        const raw = await readBody(req);
         const body = JSON.parse(raw || "{}");
         const job = labStartRun(body);
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
         res.end(JSON.stringify({ ok: true, id: job.id }));
       } catch (error) {
-        res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
+        res.writeHead(Number(error?.statusCode) || 400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
         res.end(JSON.stringify({ ok: false, error: String(error?.message || "invalid lab request") }));
       }
       return;
     }
     if (req.method === "POST" && pathname === "/armor/lab/real/cancel") {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
       try {
+        const raw = await readBody(req);
         const body = JSON.parse(raw || "{}");
         const job = labRuns.get(String(body.id || ""));
         if (job && job.status === "running") job.controller.abort();
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
         res.end(JSON.stringify({ ok: true }));
       } catch (error) {
-        res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
+        res.writeHead(Number(error?.statusCode) || 400, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
         res.end(JSON.stringify({ ok: false, error: String(error?.message || "invalid request") }));
       }
       return;
     }
     res.writeHead(404, { "content-type": "application/json", ...corsHeaders(req) });
     res.end('{"error":"not found"}');
+  };
+  const current = http.createServer((req, res) => {
+    handleRequest(req, res).catch((error) => {
+      try { console.error("[armor] request:", error?.message || error); } catch { }
+      try {
+        if (!res.headersSent) res.writeHead(500, { "content-type": "application/json", "cache-control": "no-store" }).end('{"error":"internal error"}');
+        else res.destroy();
+      } catch { }
+    });
   });
   server = current;
   activeSpec = serviceSpec;
   activeHome = home;
   activeGatewayURL = resolvedGatewayURL;
+  activeProviderId = providerId;
+  activeFallbackKey = fallbackKey;
+  activeFallbackModels = fallbackModels.map(String);
   current.on("close", () => {
-    if (server === current) { server = null; activeSpec = ""; activeHome = ""; activeGatewayURL = ""; }
+    if (server === current) {
+      server = null;
+      activeSpec = "";
+      activeHome = "";
+      activeGatewayURL = "";
+      activeProviderId = "";
+      activeFallbackKey = "";
+      activeFallbackModels = [];
+      resetActiveCatalog = null;
+    }
   });
   // 升级插件时新旧宿主会短暂同时占着端口。旧宿主退出后要自己接上：
   // 否则页面会一直连不上，而 EADDRINUSE 原本是静默的，只能靠手动开关插件恢复。

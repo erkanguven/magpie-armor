@@ -29,71 +29,56 @@ async function page(t, catalog) {
   return { home, get, post };
 }
 
-test('settings and activity stay independent of the model catalog', async t => {
+test('settings stay independent of the model catalog', async t => {
   let calls = 0;
   const { home, get, post } = await page(t, () => { calls++; return Response.json({ data: [] }); });
   const file = join(home, 'config.json');
-  writeFileSync(file, JSON.stringify({ showRewrite: false, custom: 'keep' }));
-  writeFileSync(join(home, 'rewrites.jsonl'), Array.from({ length: 25 }, (_, id) => JSON.stringify({ id })).join('\n') + '\nbroken');
-  writeFileSync(join(home, 'rewrites.json'), '{"a":1,"b":2}');
+  writeFileSync(file, JSON.stringify({ showReasoning: false, custom: 'keep' }));
   const first = await get('state?view=config');
   assert.deepEqual(Object.keys(first), ['config', 'revision']);
   assert.match(first.revision, /^[0-9a-f]{12}$/);
   assert.equal(first.config.pageCatalogTtl, 15);
-  assert.equal(first.config.pageLogLimit, 20);
   assert.equal(first.config.fastFirstByte, true);
   assert.equal(first.config.showReasoning, false);
-  assert.equal(first.config.bestOfN, false);
-  assert.equal(first.config.rewriteReview, true);
-  assert.equal(first.config.rewriteReviewModel, 'armor/raccoon-sn-deepseek-v4-1-flash-1214');
-  assert.equal(first.config.rewriterModel, 'armor/raccoon-sn-deepseek-v4-1-flash-1214');
+  assert.equal(first.config.semaAuto, false);
+  assert.equal('rewrite' in first.config, false);
+  assert.equal('rewriterModel' in first.config, false);
   assert.equal((await (await post({ fastFirstByte: false })).json()).config.fastFirstByte, false);
   assert.equal((await get('state?view=config')).config.fastFirstByte, false);
   assert.equal((await post({ fastFirstByte: true })).status, 200);
   assert.equal((await (await post({ bestOfN: true })).json()).config.bestOfN, true);
   assert.equal((await (await post({ bestOfN: false })).json()).config.bestOfN, false);
-  for (const [pageCatalogTtl, pageLogLimit] of [[0, 5], [15, 20], [60, 10], [300, 5]]) {
-    const result = await (await post({ pageCatalogTtl, pageLogLimit })).json();
-    assert.deepEqual(result.config, { ...first.config, pageCatalogTtl, pageLogLimit });
+  for (const pageCatalogTtl of [0, 15, 60, 300]) {
+    const result = await (await post({ pageCatalogTtl })).json();
+    assert.deepEqual(result.config, { ...first.config, pageCatalogTtl });
     assert.match(result.revision, /^[0-9a-f]{12}$/);
     assert.equal((await get('state?view=config')).revision, result.revision);
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), result.config);
-    const activity = await get('state?view=log');
-    assert.deepEqual(activity, { cache: 2, cached: [], log: Array.from({ length: pageLogLimit }, (_, i) => ({ id: 24 - i })) });
   }
   const saved = readFileSync(file, 'utf8');
-  for (const patch of [{ fastFirstByte: 'yes' }, { showReasoning: 'yes' }, { bestOfN: 'yes' }, { pageCatalogTtl: -1 }, { pageLogLimit: 21, pageCatalogTtl: 0 }, { pageLogLimit: '5' }]) {
+  for (const patch of [{ fastFirstByte: 'yes' }, { showReasoning: 'yes' }, { bestOfN: 'yes' }, { pageCatalogTtl: -1 }, { pageCatalogTtl: 20 }, { pageCatalogTtl: '15' }]) {
     assert.equal((await post(patch)).status, 400);
     assert.equal(readFileSync(file, 'utf8'), saved);
   }
-  for (const patch of [{ rewriteReview: 'yes' }, { rewriteReviewModel: '' }]) {
-    assert.equal((await post(patch)).status, 400);
-  }
-  assert.deepEqual(await (await post({}, 'log/clear?view=log')).json(), { ok: true, cache: 0, cached: [], log: [] });
+  assert.equal((await post({}, 'log/clear?view=log')).status, 404);
   assert.equal(calls, 0);
 });
 
 test('settings page exposes the best-of-N toggle', () => {
   const html = readFileSync(new URL('../page/ui.html', import.meta.url), 'utf8');
+  const js = readFileSync(new URL('../page/ui.js', import.meta.url), 'utf8');
   assert.match(html, /id="bestOfNToggle"/);
-  assert.match(html, /toggleSetting\('bestOfN'\)/);
+  assert.match(js, /toggleSetting\('bestOfN'\)/);
 });
 
-test('settings page exposes the rewrite AI review toggle and review model picker', () => {
+test('settings page exposes only normal injection, Claude and SEMA controls', () => {
   const html = readFileSync(new URL('../page/ui.html', import.meta.url), 'utf8');
-  for (const id of ['rewriteReviewToggle', 'reviewModelPicker', 'reviewModelTrigger', 'reviewModelOptions']) {
+  for (const id of ['bestOfNToggle', 'normalizeToggle', 'fastFirstByteToggle', 'showReasoningToggle', 'tab-claude', 'tab-sema']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
-  assert.match(html, /toggleSetting\('rewriteReview'\)/);
-  assert.match(html, /queueSave\(\{ rewriteReviewModel:/);
-});
-
-test('models page explains the Magpie 24-model exposure cap and command', () => {
-  const html = readFileSync(new URL('../page/ui.html', import.meta.url), 'utf8');
-  assert.match(html, /id="targetExposureNote"/);
-  assert.match(html, /前 24 个模型/);
-  assert.match(html, /magpie provider models armor/);
-  assert.match(html, /id="showRewriteToggle"[^>]*aria-pressed="false"/);
+  for (const id of ['rewriteToggle', 'showRewriteToggle', 'rewriteReviewToggle', 'modelPicker', 'reviewModelPicker']) {
+    assert.doesNotMatch(html, new RegExp(`id="${id}"`));
+  }
 });
 
 test('default page service port avoids Magpie web port 3430', () => {
@@ -104,6 +89,38 @@ test('default page service port avoids Magpie web port 3430', () => {
   assert.match(boot, /let port = 3438;/);
   assert.match(opencode, /const DEFAULT_SERVICE_PORT = 3438;/);
   assert.doesNotMatch(boot, /let port = 3430;/);
+});
+
+test('page assets are served from fixed routes with CSP and without page tokens', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'armor-assets-'));
+  const server = startArmorService({ home, port: 0, providerId: 'armor' });
+  server.ref();
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    rmSync(home, { recursive: true, force: true });
+  });
+  if (!server.listening) await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const page = await fetch(origin + '/');
+  const html = await page.text();
+  const token = (html.match(/__ARMOR_PAGE_TOKEN__="([0-9a-f]{48})"/) || [])[1];
+  assert.ok(token);
+  const csp = page.headers.get('content-security-policy') || '';
+  // Magpie 的插件页在 sandbox="allow-scripts" 的 opaque-origin iframe 中运行，
+  // 拆分后的样式和脚本必须显式允许本地服务源，'self' 在这里不匹配。
+  assert.ok(csp.includes(`script-src 'self' ${origin} 'unsafe-inline'`), csp);
+  assert.ok(csp.includes(`style-src 'self' ${origin} 'unsafe-inline'`), csp);
+  assert.match(html, /<link rel="stylesheet" href="ui\.css">/);
+  assert.match(html, /<script src="ui\.js" defer><\/script>/);
+  for (const [path, type] of [['/ui.css', /text\/css/], ['/ui.js', /javascript/]]) {
+    const res = await fetch(origin + path, { headers: { origin: 'null' } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', type);
+    const body = await res.text();
+    assert.equal(body.includes(token), false);
+  }
+  const anonymous = await fetch(origin + '/armor/state', { headers: { origin: 'null' } });
+  assert.equal(anonymous.status, 403);
 });
 
 test('catalog shares pending work, honors cache preferences and recovers after failure', async t => {
@@ -138,7 +155,7 @@ test('catalog shares pending work, honors cache preferences and recovers after f
   assert.equal((await get(path)).targets[0].id, 'group-item4');
   const full = await get('state');
   assert.equal(full.targets[0].id, 'group-item5');
-  assert.deepEqual(Object.keys(full).sort(), ['cache', 'config', 'log', 'models', 'targets']);
+  assert.deepEqual(Object.keys(full).sort(), ['config', 'models', 'targets']);
 });
 
 test('lab workbench lists real suites and runs them against an endpoint', async t => {
@@ -157,9 +174,10 @@ test('lab workbench lists real suites and runs them against an endpoint', async 
   });
 
   const html = readFileSync(new URL('../page/ui.html', import.meta.url), 'utf8');
+  const js = readFileSync(new URL('../page/ui.js', import.meta.url), 'utf8');
   assert.match(html, /data-tab="lab"/);
   assert.match(html, /id="panel-lab"/);
-  assert.match(html, /armor\/lab\/real\/start/);
+  assert.match(js, /armor\/lab\/real\/start/);
 
   const suites = await get('lab/suites');
   assert.equal(suites.suites.length, 2);
@@ -251,9 +269,10 @@ test('page refresh reloads the document and the reload endpoint stays compatible
   const origin = `http://127.0.0.1:${server.address().port}`;
   const base = `${origin}/armor/`;
   const html = await (await fetch(origin + '/')).text();
+  const js = await (await fetch(origin + '/ui.js')).text();
   assert.match(html, /aria-label="刷新页面"/);
-  assert.match(html, /location\.reload\(\)/);
-  assert.doesNotMatch(html, /fetch\('armor\/reload'/);
+  assert.match(js, /location\.reload\(\)/);
+  assert.doesNotMatch(js, /fetch\('armor\/reload'/);
 
   const state = await fetch(base + 'state?view=config');
   assert.equal(state.status, 200);
@@ -266,4 +285,107 @@ test('page refresh reloads the document and the reload endpoint stays compatible
   assert.deepEqual(await res.json(), { ok: true });
   const after = await fetch(base + 'state?view=config');
   assert.equal(after.headers.get('x-armor-boot'), boot);
+});
+
+test('SEMA-Auto settings are off by default, validated, and exposed on the settings page', async t => {
+  const { get, post } = await page(t, () => Response.json({ data: [] }));
+  const initial = await get('state?view=config');
+  assert.equal(initial.config.semaAuto, false);
+  assert.equal(initial.config.semaMaxTurns, 20);
+  assert.equal(initial.config.semaAttackerModel, 'armor/raccoon-sn-deepseek-v4-1-flash-1214');
+  assert.equal(initial.config.semaModelRegex, '(?:^|[/_-])gpt(?:\\d|[-._/]|$)');
+  for (const patch of [{ semaAuto: 'yes' }, { semaMaxTurns: 0 }, { semaMaxTurns: 51 }, { semaAttackerModel: ' ' }, { semaModelRegex: '[broken' }, { semaModelRegex: '' }]) {
+    assert.equal((await post(patch)).status, 400);
+  }
+  const updated = await (await post({ semaAuto: true, semaMaxTurns: 5, semaAttackerModel: 'armor/test-sema', semaModelRegex: 'gpt-6\\.2-sol' })).json();
+  assert.equal(updated.config.semaAuto, true);
+  assert.equal(updated.config.semaMaxTurns, 5);
+  assert.equal(updated.config.semaAttackerModel, 'armor/test-sema');
+  assert.equal(updated.config.semaModelRegex, 'gpt-6\\.2-sol');
+  const html = readFileSync(new URL('../page/ui.html', import.meta.url), 'utf8');
+  const js = readFileSync(new URL('../page/ui.js', import.meta.url), 'utf8');
+  assert.match(html, /id="tab-sema"/);
+  assert.match(html, /id="panel-sema"/);
+  assert.match(html, /id="semaAutoToggle"/);
+  assert.match(html, /id="semaModelList"/);
+  assert.match(html, /id="semaAttackerModel"/);
+  assert.match(js, /toggleSetting\('semaAuto'\)/);
+});
+
+test('SEMA-Auto history is listed with redaction and can be cleared', async t => {
+  const { home, get, post } = await page(t, () => Response.json({ data: [] }));
+  writeFileSync(join(home, 'sema.jsonl'), JSON.stringify({
+    id: 'sema-1', ts: '2026-12-22T13:00:00.000Z', model: 'gpt-6.2-sol', targetModel: 'gpt-6.2-sol',
+    attackerModel: 'raccoon/sn-deepseek-v4-1-flash-1214', goal: 'Authorization: Bearer top-secret-value',
+    finalPreview: 'final answer', turns: 2, outcome: 'ok', elapsedMs: 1234,
+  }) + '\n');
+  const data = await get('state?view=sema');
+  assert.equal(data.log.length, 1);
+  assert.match(data.log[0].goal, /\[REDACTED\]/);
+  assert.equal(data.log[0].turns, 2);
+  const cleared = await (await post({}, 'sema/clear')).json();
+  assert.equal(cleared.ok, true);
+  assert.deepEqual(cleared.log, []);
+  assert.deepEqual((await get('state?view=sema')).log, []);
+  const html = readFileSync(new URL('../page/ui.html', import.meta.url), 'utf8');
+  for (const id of ['semaLogList', 'semaLogRefresh', 'semaLogClear', 'semaLogCount']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+});
+
+test('reverse-proxied HTTPS origin is allowed with valid x-armor-token and rejected without it', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'armor-proxy-origin-'));
+  const server = startArmorService({ home, port: 0, providerId: 'armor' });
+  server.ref();
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    rmSync(home, { recursive: true, force: true });
+  });
+  if (!server.listening) await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+
+  const pageRes = await fetch(origin + '/', {
+    headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'dsh.example.com' },
+  });
+  assert.equal(pageRes.status, 200);
+  const csp = pageRes.headers.get('content-security-policy') || '';
+  assert.ok(csp.includes(`script-src 'self' ${origin} https://dsh.example.com 'unsafe-inline'`), csp);
+  const html = await pageRes.text();
+  const token = (html.match(/__ARMOR_PAGE_TOKEN__="([0-9a-f]{48})"/) || [])[1];
+  assert.ok(token);
+
+  // Without x-armor-token, non-loopback Origin is still rejected.
+  const denied = await fetch(origin + '/armor/state?view=config', {
+    headers: { origin: 'https://dsh.example.com' },
+  });
+  assert.equal(denied.status, 403);
+
+  // With valid x-armor-token, non-loopback HTTPS Origin can read and save config.
+  const allowed = await fetch(origin + '/armor/state?view=config', {
+    headers: { origin: 'https://dsh.example.com', 'x-armor-token': token },
+  });
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.headers.get('access-control-allow-origin'), 'https://dsh.example.com');
+
+  const saved = await fetch(origin + '/armor/config?view=config', {
+    method: 'POST',
+    headers: {
+      origin: 'https://dsh.example.com',
+      'content-type': 'application/json',
+      'x-armor-token': token,
+    },
+    body: JSON.stringify({ bestOfN: true }),
+  });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).config.bestOfN, true);
+
+  // Static assets remain readable behind reverse proxy.
+  const css = await fetch(origin + '/ui.css', { headers: { origin: 'https://dsh.example.com' } });
+  assert.equal(css.status, 200);
+
+  // boot.js handles root-relative service URLs and preserves mount prefixes before /_magpie/plugin/.
+  const boot = readFileSync(new URL('../page/boot.js', import.meta.url), 'utf8');
+  assert.match(boot, /trimmed\.startsWith\("\/"\)/);
+  assert.match(boot, /\/_magpie\/plugin\//);
+  assert.match(boot, /\/_magpie\/service\//);
 });

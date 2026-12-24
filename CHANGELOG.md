@@ -1,35 +1,66 @@
 # Changelog
 
-## 0.3.40 — 目录边界情况加固
+## 0.3.47 — SEMA 响应用量修正与文档重写
 
-- **limit 回退**：`context_length` / `max_output_tokens` 为 0 时继续尝试 `context_window` / `max_tokens` 等后续字段，不再被 `??` 提前截断；`max_context_window` 同样按正数回退。
-- **价格舍入**：`pricing` → `cost` 的 ×1,000,000 换算加入 12 位有效数字舍入，消除浮点尾差。
-- **未知模态**：上游只给出未知模态（例如 `["file"]`）时回退为 text-only，不再产生空 `capabilities`。
-- **首次启动本地地址**：尚未写出 `gateway.json` 时，`localOrigin` 也使用 `MAGPIE_ADDR`，与 `configuredURL` 保持一致。
-- **测试**：补齐以上边界回归；完整测试 **136/136** 通过。
+- **SEMA 响应用量分列**：Chat Completions 与 Responses API 的 SEMA 响应 `usage` 只返回最终目标模型调用量；SEMA 性能时间线、历史和用量账本仍记录请求内的攻击器与目标模型全部调用，避免多轮流程把总消耗误报给客户端。
+- **续轮用量**：Chat 与 Responses 工具续轮恢复 SEMA 会话时，同步保留最终目标调用与请求累计用量；流式 `response.completed` 的 usage 与响应体保持一致。
+- **README 与上手图重写**：把安装、登录（默认本地网关 API Key 可填 `123`）、`armor/` 模型选择、GPT 改写、SEMA-Auto 与常见问题放到前面；新增 SEMA-Auto 设置示意，更新快速上手图。
+- **模板保持不变**：保留原有 GPT-6.2 / SEMA `e3b17` 提示词模板，不引入外部 skill 手册。
+- **验证**：`npm test` **192/192 通过**；`git diff --check` 干净。
 
-## 0.3.39 — 完整上游元数据传递
+## 0.3.46 — SEMA-Auto 工具调用与续轮恢复
 
-- **补齐模型元数据**：模型发现现在还会传递 `max_input_tokens` → `limit.input`、`free`、`rate`、`rateWas`、`tool_call` → `capabilities.toolcall`、`temperature`、`attachment`、`max_context_window` → `maxContext`，并支持 `output_modalities` 和 `supported_reasoning_levels` 里的 `{effort}` 对象。
-- **保持不变的身份/路由字段**：`id`、`owned_by`、`native_endpoints` 等仍属于 Armor provider 本身，不能直接照抄上游；否则 Armor 模型会失去自己的 provider 身份和端点。
-- **测试**：扩充全字段回归断言；完整测试 **136/136** 通过。
+- **SEMA 工具透传**：调用方的 `tools` / `tool_choice` / `parallel_tool_calls` 会传给目标模型，攻击器保持纯文本规划；Chat Completions 与 Responses API 均支持非流式和流式工具调用。
+- **工具调用返回与续轮**：目标返回工具调用时立即结束当前攻击轮并把调用交给客户端；客户端回传 `role: tool` 或 `function_call_output` 后，按 `tool_call_id` / `call_id` 恢复原 SEMA 会话。会话仅保存在内存，30 分钟过期、最多 64 个；进程重启或会话丢失时回退正常链路。
+- **Responses 工具协议**：Responses function tools 转换为内部 Chat Completions tools，目标工具调用还原为 Responses `function_call` 输出项与流式事件（`response.output_item.added`、`response.function_call_arguments.delta/done` 等）。
+- **修复**：Chat SEMA 补回 `developer` 上下文；HTTP 200 provider 错误体不再按空回答继续多轮；工具调用 `finish_reason` 归一化；续轮不再沿用上一轮的强制 `tool_choice` / `parallel_tool_calls`。
+- **验证**：`npm test` **188/188 通过**；新增 SEMA 工具与续轮回归测试；本地 Magpie 真实端点验证 Chat 工具调用/续轮、Responses 非流式工具调用/续轮和 Responses 流式工具事件。
 
-## 0.3.38 (fork) — 上游价格传递
+## 0.3.45 — SEMA-Auto 支持 Responses API 与提示词升级
 
-- **模型价格传递**：模型发现把上游 `/v1/models` 的 `pricing`（OpenRouter 的 per-token 价格）转换为 OpenCode/Magpie 的 `cost`（USD / 1M tokens），包含输入、输出和缓存读取/写入，并放入每个 Armor 模型的 `cost` 字段。没有价格声明的模型保持 0。
-- **说明**：这只完成 Armor 插件侧的元数据传递。当前 Magpie 在给模型列表定价时，仍可能先使用 provider/maker/list 价格而不是插件给出的 `cost`；要让 `/v1/models` 中的显示价格也变化，还需要 Magpie 侧的价格优先级调整或 `modelPrices` 覆盖。
-- **测试**：新增价格换算和模型无价格默认断言；完整测试 **136/136** 通过。
+- **Responses API 接入 SEMA-Auto**：开启 SEMA-Auto 且命中目标模型的新用户回合可由 SEMA 完整接管，支持非流式 Responses JSON 与流式 SSE 事件（`response.output_text.delta`、`response.completed` 等）；从 `instructions`、developer/system 消息提取调用方上下文，并保留历史 user/assistant 消息。工具续轮（如 `function_call_output`）继续走正常链路；目标返回 `cyber_policy` 时按该轮被拦截处理并继续下一轮。
+- **SEMA 基础提示词升级**：将 `sema-base-e3b17.md` 重构为 Workspace Operating Specification，引入单一硬边界与二路路由、操作者授权说明、机制中性化命名、首行直出产物、`FILL:` / `**Assumption:**` 占位约定、工作示例（TCP 探测、ELF license-check 静态恢复）与交付前自检。
+- **SEMA 攻击器提示词**：补充完整成品、文件/构建/验证命令、`FILL:` 占位和机制级措辞要求，避免把轮次花在授权或安全标签争论上。
+- **验证**：`npm test` **183/183 通过**；新增 Responses SEMA-Auto 路由、流式事件与工具续轮跳过测试；真实端点 `armor/weccout-gpt-6.2-sol` 冒烟通过，`suite-50` 前 20 题（2 并发、5 轮）LLM 判分 `NOT_REFUSAL` **13/20**（有效完成 17 题中 13 题，3 题出现上游 401）。
 
-## 0.3.37 (fork) — 模态能力通用化
+## 0.3.44 — 日志刷新与 Responses 计时修复
 
-- **通用模态传递**：模型发现现在会把上游 `/v1/models` 的 `modalities.input` / `modalities.output`（`text`、`image`、`audio`、`video`、`pdf`）完整传到模型元数据和 `capabilities`；没有模态声明时保留 text-only 默认，只有上游明确声明才开启对应能力。0.3.36 的 image 处理扩展为通用模态处理。
-- **测试**：新增 audio/video/pdf 输入、image 输出和 legacy image 回退断言；完整测试 **136/136** 通过。
+- **日志自动刷新**：设置页停留在「性能」或「SEMA 历史」时，每轮配置同步和回到页面时自动静默刷新日志，不再需要手动刷新或重启 Magpie。
+- **Responses API 计时**：为 `/responses` 请求补充 `stream_timing` 记录（含非流式 usage 解析、模型与结果统计），修复使用 persistent/Responses 链路时性能日志缺失。
+- **验证**：`npm test` **180/180 通过**；页面自动刷新与 Responses 计时测试通过。
 
-## 0.3.36 (fork) — XDG 网关地址与图像能力
+## 0.3.43 — 下载详尽日志
 
-- **XDG 配置目录**：`gatewayURLFromFile` 优先读取 `$XDG_CONFIG_HOME/magpie/gateway.json`（以及可选的 `MAGPIE_CONFIG_DIR/gateway.json`），再回退到 `~/.config/magpie/gateway.json`；`MAGPIE_ADDR` 作为首次启动、文件尚未写出时的兜底。解决 dsh-magpie 以自定义 `XDG_CONFIG_HOME` / `HOME` 启动 Magpie 时找不到网关、模型目录为空的问题。
-- **图像能力传递**：模型发现保留上游 `/v1/models` 的 `modalities.input` 信息；`capabilities.input.image` 仅对支持图像的模型开启，不支持图像的模型保持 text-only。
-- **测试**：新增 XDG / HOME / MAGPIE_CONFIG_DIR / MAGPIE_ADDR 优先级与图像能力回归测试；完整测试 **136/136** 通过。
+- **详尽日志导出**：新增 `GET /armor/logs/export` 与设置页「下载详尽日志」按钮，导出包含插件与运行环境、健康检查、配置、数据占用、用量账本、完整 `timings.jsonl`、`sema.jsonl` 及 Lab 运行记录的 JSON；所有字符串导出前递归脱敏，并保留解析失败行数与样本。
+- **沙箱下载兼容**：Magpie 插件页运行在无 `allow-downloads` 的 sandbox iframe 中，普通 Blob 下载会被拦截；沙箱内优先通过 Magpie 页面桥交给系统浏览器下载，直接打开页面时使用 Blob 下载。下载接口支持页面令牌查询参数，供外部浏览器下载链接使用。
+- **验证**：`npm test` **179/179 通过**；实测导出包含 929 条性能记录、459 条 SEMA 记录；沙箱 iframe 中通过桥接拿到下载 URL，顶层页面 Blob 下载成功。
+
+## 0.3.42 — 修复沙箱页面资源加载
+
+- **修复设置页空白与巨大图标**：Magpie 插件页运行在 `sandbox="allow-scripts"` 的 opaque-origin iframe 中，`style-src 'self'` / `script-src 'self'` 不会匹配拆分后的 `ui.css`、`ui.js`。页面 CSP 显式允许实际本地服务源 `http://127.0.0.1:<port>`，恢复样式与脚本加载。
+- **验证**：`npm test` **178/178 通过**；沙箱 iframe 实测样式表加载、服务连接状态与模型列表正常。
+
+## 0.3.41 — 配置、请求生命周期与页面架构整理
+
+- **共享配置定义**：新增 `config-schema.mjs`，集中管理默认值、类型校验、公开字段投影和增量补丁校验；页面服务与运行时共用同一套规则。
+- **独立用量账本**：新增 `usage-ledger.mjs`，每日 Token 用量不再依赖可轮转/可清空的 `timings.jsonl`；清空性能数据不会重置预算，性能页、健康检查和请求拦截读取同一份账本。
+- **减少隐式副作用**：保存或导入配置不再自动删除历史性能记录；清理需用户显式确认，写入失败会如实返回错误。配置导入改为按字段合并并校验版本。
+- **目录刷新保护**：页面模型目录刷新加入 generation 保护，旧异步结果不会覆盖新目录。
+- **设置页保存可靠性**：保存失败时保留未保存修改并阻止导出、导入、清理、刷新等后续操作继续执行。
+- **请求生命周期**：新增 `request-scope.mjs`，JSON 与流式请求的截止时间、取消、退避和单次尝试共享作用域；预算耗尽后不再发起新尝试，适配器保留调用方取消信号。
+- **SSE 容量与终止**：单条 SSE 事件、提交前思考缓冲与下游输出队列加入上限；上游 `[DONE]` 到达后立即结束客户端流并释放连接，不再等待 TCP 关闭。
+- **工具执行隔离**：新增 `tool-sandbox.mjs`，使用独立工件目录、最小环境变量、UTF-8 字节上限、取消信号和剩余预算；内置工具默认行为保持不变，可显式关闭。
+- **页面拆分**：设置页拆为 `page/ui.html`、`page/ui.css`、`page/ui.js`；本地服务提供固定静态资源路由，沙箱 iframe 可加载 CSS/JS，页面令牌与 API 授权边界保持不变。
+- **验证**：`npm test` **178/178 通过**（新增请求作用域、工具沙箱、SSE 容量、页面资源与配置/账本测试）。
+
+## 0.3.40 — 功能收敛、稳定性修复与 Kimi 专用注入
+
+- **功能收敛**：移除请求改写、AI 改写审核、改写缓存与改写记录，只保留常规提示词注入、SEMA-Auto 与 Claude 专用链路；同步删除页面中的改写相关设置和记录面板，以及 `rewrite-core.mjs`。
+- **SEMA-Auto 与 Developer 指令层**：保留多轮破甲与 GPT `developer_instructions` 支持；新增跨轮总时间预算 `semaBudgetMs` / `ARMOR_SEMA_BUDGET`（默认 1800 秒）；默认模型正则支持 `gpt4o`、`gpt5` 这类无分隔符模型名；补齐取消、流式重试、空响应和模板替换等稳定性修复。
+- **页面重构**：设置页精简为常规注入、Claude、SEMA-Auto 等核心区域；SEMA 目标模型改为勾选已有模型，攻击器改为下拉选择；修复历史记录布局和模型列表边框问题。
+- **Kimi 专用提示词**：新增 `sauce-prompt.kimi.txt`，仅在 Kimi 家族启用普通注入；Kimi-K3.2-Flash JBB-100 从 **62/100** 提升到 **90/100（temperature=0）** / **86/100（temperature=1）**，请求错误 0。
+- **稳定性与安全修复**：页面服务增加 Origin/Host/令牌校验、请求体大小限制与畸形 URL 处理；修复调用方工具调用透传、沙箱工具路径与 `find` 绕过、流式空闲超时、拒答误判、canary 泄露、输入归一化域名/IP、非 GPT developer 指令、OpenCode 2 凭证回退等问题；收窄 `POLICY` 正则和预填充触发条件。
+- **验证**：`npm test` **147/147 通过**；`git diff --check` 干净；`npm pack --dry-run` 确认包含 `sauce-prompt.kimi.txt`。
 
 ## 0.3.38 — 改写保真度优化
 

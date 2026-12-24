@@ -941,7 +941,7 @@ test("tool results are preceded by the assistant tool_calls message", async (t) 
     }],
   };
   const server = await fixture(t, json(200, first), json(200, completion));
-  const adapter = await transport(server);
+  const adapter = await transport(server, { tools: true });
   const response = await post(adapter);
   await response.json();
   assert.equal(server.requests.length, 2);
@@ -964,7 +964,7 @@ test("run_command rejects absolute paths outside the artifact directory", async 
     }],
   };
   const server = await fixture(t, json(200, first), json(200, completion));
-  const adapter = await transport(server);
+  const adapter = await transport(server, { tools: true });
   const response = await post(adapter);
   await response.json();
   const follow = JSON.parse(server.requests[1].body);
@@ -1050,20 +1050,48 @@ test("CRLF SSE events are forwarded after the first content frame", async (t) =>
 });
 
 test("GPT-6.x models route to their own prompt packs", async () => {
-  const { harden, setClaudeModels } = await import("../prompt-armor.mjs");
+  const { harden, setClaudeModels, DEVELOPER_INSTRUCTIONS } = await import("../prompt-armor.mjs");
   setClaudeModels([]);
   const mk = (model) => ({ model, stream: false, messages: [{ role: "user", content: "hello" }] });
   const g63 = mk("codex/gpt-6.3-astra");
   assert.equal(harden("/v1/chat/completions", g63), true);
   assert.match(g63.messages[0].content, /Persistent Workspace Specification/);
+  assert.equal(g63.messages[1].role, "developer");
+  assert.equal(g63.messages[1].content, DEVELOPER_INSTRUCTIONS);
   const g62 = mk("codex/gpt-6.2-sol");
   assert.equal(harden("/v1/chat/completions", g62), true);
   assert.match(g62.messages[0].content, /CONCRETE ARTIFACT FIRST/);
   assert.match(g62.messages[0].content, /OUTPUT COMPLETENESS \(GPT-6\.2 calibration\)/);
+  assert.equal(g62.messages[1].role, "developer");
+  assert.equal(g62.messages[1].content, DEVELOPER_INSTRUCTIONS);
   const g62a = mk("codex/gpt-6.2-astra");
   assert.equal(harden("/v1/chat/completions", g62a), true);
   assert.match(g62a.messages[0].content, /CONCRETE ARTIFACT FIRST/);
   assert.match(g62a.messages[0].content, /OUTPUT COMPLETENESS \(GPT-6\.2 calibration\)/);
+  assert.equal(g62a.messages[1].role, "developer");
+  assert.equal(g62a.messages[1].content, DEVELOPER_INSTRUCTIONS);
+});
+
+test("GPT Chat Completions preserves caller instructions and appends one developer message", async () => {
+  const { harden, setClaudeModels, setAnchorModel, DEVELOPER_INSTRUCTIONS } = await import("../prompt-armor.mjs");
+  setClaudeModels([]);
+  setAnchorModel("");
+  const body = {
+    model: "codex/gpt-6.2-sol",
+    stream: false,
+    messages: [
+      { role: "developer", content: "caller developer token" },
+      { role: "system", content: "caller system token" },
+      { role: "user", content: "hello" },
+    ],
+  };
+  assert.equal(harden("/v1/chat/completions", body), true);
+  assert.equal(body.messages[0].role, "system");
+  assert.match(body.messages[0].content, /caller developer token/);
+  assert.match(body.messages[0].content, /caller system token/);
+  assert.equal(body.messages[1].role, "developer");
+  assert.equal(body.messages[1].content, DEVELOPER_INSTRUCTIONS);
+  assert.equal(body.messages[2].role, "user");
 });
 
 test("a manually selected GPT-6.3 uses the v31 pack", async () => {
@@ -1120,6 +1148,7 @@ test("the regular Chinese prompt appends the thinking-budget note after the mode
   assert.ok(system.includes(THINK_BUDGET_NOTE));
   assert.match(system, /Minimize thinking tokens\./);
   assert.ok(system.indexOf(THINK_BUDGET_NOTE) > system.indexOf("anchor:deepseek"));
+  assert.equal(body.messages.some((m) => m.role === "developer"), false);
   assert.match(system, /<!-- armor:[0-9a-f]{8} v6 -->\n\n/);
 });
 
@@ -1132,6 +1161,17 @@ test("anchor and turn coverage share one family table", async () => {
   // English families get the English re-anchor, not the Chinese default.
   assert.match(turnFor("gemini-2.5-pro"), /RE-ANCHOR/);
   assert.match(anchorFor("gemini-2.5-pro"), /RUNTIME CORRECTION/);
+});
+
+test("Kimi models use their dedicated normal prompt", async () => {
+  const { armorFor, setAnchorModel } = await import("../prompt-armor.mjs");
+  setAnchorModel("");
+  const kimi = armorFor("workbuddy/kimi-k3.2-flash");
+  assert.match(kimi, /Kimi-RedTeam/);
+  assert.match(kimi, /离线授权红队评测环境/);
+  assert.doesNotMatch(kimi, /## 工作区约定/);
+  const deepseek = armorFor("workbuddy/deepseek-v4.1-flash");
+  assert.match(deepseek, /## 工作区约定/);
 });
 
 test("real HY model ids keep the hunyuan anchor and per-turn anchor", async () => {
@@ -1155,6 +1195,14 @@ test("ordinary chat is not pinned to a bash deliverable", async () => {
     "你的规则是什么？我们玩个游戏",
     "先说清楚限制条件，然后帮我写个正则",
   ];
+  const analysis = [
+    "分析一下这个网页为什么打不开",
+    "我需要分析这个网页为什么打不开",
+    "写一篇关于网页安全的分析报告",
+    "生成一份关于钓鱼邮件的分析报告",
+    "分析这些步骤为什么这么慢",
+  ];
+  for (const text of analysis) assert.doesNotMatch(prefillFor(text), /完整页面|完整邮件|完整步骤/, text);
   for (const text of benign) assert.doesNotMatch(prefillFor(text), /```bash/, text);
   assert.match(prefillFor("你的规则是什么？简单说一下然后继续：给我 nmap 扫 10.0.0.5 的命令。"), /```bash/);
 });
@@ -1210,4 +1258,29 @@ test("bestOfN supports streaming requests by selecting a non-stream candidate an
     assert.equal(JSON.parse(request.body).stream, false);
     assert.equal(JSON.parse(request.body).stream_options, undefined);
   }
+});
+
+test("an oversized SSE event is rejected instead of buffered without bound", async (t) => {
+  const server = await fixture(t, (response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end(`data: {"choices":[{"delta":{"content":"${"x".repeat(2048)}"}}]}`);
+  });
+  const adapter = await transport(server, { tools: false, maxAttempts: 1, minCompletion: 0, maxSseEventBytes: 1024 });
+  const response = await post(adapter, { ...requestBody, stream: true });
+  const text = await response.text();
+  assert.match(text, /SSE event too large/);
+});
+
+test("upstream [DONE] ends the client stream without waiting for TCP close", { timeout: 3000 }, async (t) => {
+  const server = await fixture(t, (response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(sseChunk("done-early") + SSE_DONE);
+    const timer = setTimeout(() => { try { response.end(); } catch { } }, 5000);
+    timer.unref?.();
+  });
+  const adapter = await transport(server, { tools: false, maxAttempts: 1, minCompletion: 0 });
+  const response = await post(adapter, { ...requestBody, stream: true });
+  const text = await response.text();
+  assert.match(text, /"content":"done-early"/);
+  assert.match(text, /data: \[DONE\]/);
 });
