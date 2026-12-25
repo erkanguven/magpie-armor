@@ -70,16 +70,7 @@ export function resolveGatewayURL({ home = process.env.HOME, env = process.env }
     const port = String(env.ARMOR_UPSTREAM_PORT || "3425").trim();
     return `http://${host}:${port}/v1`;
   }
-  const fromFile = gatewayURLFromFile(home, env);
-  if (fromFile) return fromFile;
-  // dsh-magpie also passes the current gateway address as MAGPIE_ADDR. Keep
-  // it as a fallback for the first boot, before gateway.json is written.
-  const magpieAddr = String(env.MAGPIE_ADDR || "").trim();
-  if (magpieAddr) {
-    const url = gatewayURLFromAddr(magpieAddr);
-    if (url) return url;
-  }
-  return DEFAULT_GATEWAY_URL;
+  return localGatewayURL(home, env);
 }
 
 export function normalizeGatewayURL(value, fallback = DEFAULT_GATEWAY_URL) {
