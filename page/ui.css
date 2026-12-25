@@ -246,6 +246,33 @@
     background: var(--surface-hover);
   }
 
+  .lang-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color .12s ease,
+      border-color .12s ease,
+      color .12s ease;
+  }
+
+  .lang-button:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-hover);
+    color: var(--page-fg);
+  }
+
   .icon-button svg {
     display: block;
     width: 14px;

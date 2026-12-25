@@ -37,7 +37,7 @@
   } catch {}
   try {
     const said = document.getElementById("said");
-    if (said) said.textContent = "正在连接 " + displayBase + " …";
+    if (said) said.textContent = "Connecting to " + displayBase + " …";
   } catch {}
   let tries = 0;
   const go = () => { try { location.replace(targetUrl); } catch {} };
@@ -47,7 +47,7 @@
     tries += 1;
     if (tries > 20) { clearInterval(timer); return; }
     const said = document.getElementById("said");
-    if (said) said.textContent = "正在等待插件宿主启动… (" + tries + "/20)";
+    if (said) said.textContent = "Waiting for plugin host to start… (" + tries + "/20)";
     go();
   }, 1500);
 })();

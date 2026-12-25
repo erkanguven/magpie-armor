@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Armor 设置</title>
+<title>Armor Settings</title>
 <link rel="stylesheet" href="ui.css">
 <script>
   (() => {
@@ -16,7 +16,6 @@
         root.dataset.theme = theme.dark ? "dark" : "light";
         root.style.colorScheme = theme.dark ? "dark" : "light";
       }
-      if (theme.lang) root.lang = theme.lang;
       root.toggleAttribute("data-magpie-wall", !!theme.wall);
       for (const [key, value] of Object.entries(theme.tokens || {})) {
         if (value) root.style.setProperty("--magpie-" + key, String(value));
@@ -36,157 +35,158 @@
         </svg>
       </span>
       <h1 class="brand-title">Armor</h1>
-      <span class="version-chip" id="appVersion" aria-label="插件版本" title="当前插件版本" hidden></span>
+      <span class="version-chip" id="appVersion" aria-label="Plugin version" title="Current plugin version" data-i18n-attr="aria-label:version.aria,title:version.title" hidden></span>
     </div>
     <div class="header-actions">
       <span class="save-status" id="saveStatus" aria-live="polite"></span>
-      <span class="status-pill" id="liveStatus"><span class="dot" aria-hidden="true"></span><span id="liveStatusText">连接中</span></span>
-      <button class="icon-button" id="reload" type="button" aria-label="刷新页面" title="刷新页面">
+      <span class="status-pill" id="liveStatus"><span class="dot" aria-hidden="true"></span><span id="liveStatusText" data-i18n="conn.connecting">Connecting</span></span>
+      <button class="lang-button" id="langToggle" type="button" aria-label="Switch to Chinese" title="Switch language (EN / 中文)">中文</button>
+      <button class="icon-button" id="reload" type="button" aria-label="Refresh page" title="Refresh page" data-i18n-attr="aria-label:reload.label,title:reload.label">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M20 11a8.1 8.1 0 0 0-14-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 14 4.9L20 16"/><path d="M20 20v-4h-4"/>
         </svg>
-        <span class="sr-only" id="reloadLabel">刷新页面</span>
+        <span class="sr-only" id="reloadLabel" data-i18n="reload.label">Refresh page</span>
       </button>
     </div>
   </header>
 
-  <div id="loadingState" class="state-view" style="margin-top:16px"><p>正在读取 Armor 设置…</p></div>
+  <div id="loadingState" class="state-view" style="margin-top:16px"><p data-i18n="state.loading">Loading Armor settings…</p></div>
   <div id="errorState" class="state-view" style="margin-top:16px" hidden>
-    <p id="errorMessage">无法连接本地服务。</p>
-    <button class="quiet-button" id="retry" type="button">重试</button>
+    <p id="errorMessage" data-i18n="state.connectFailed">Unable to connect to local service.</p>
+    <button class="quiet-button" id="retry" type="button" data-i18n="state.retry">Retry</button>
   </div>
 
   <div id="appContent" hidden>
-    <nav class="tabs" id="settingsTabs" role="tablist" aria-label="Armor 设置区域">
-      <button class="tab active" id="tab-settings" data-tab="settings" role="tab" aria-controls="panel-settings" aria-selected="true" type="button">设置</button>
-      <button class="tab" id="tab-gpt" data-tab="gpt" role="tab" aria-controls="panel-gpt" aria-selected="false" type="button">GPT 链路</button>
-      <button class="tab" id="tab-policy" data-tab="policy" role="tab" aria-controls="panel-policy" aria-selected="false" type="button">Claude 链路</button>
-      <button class="tab" id="tab-monitor" data-tab="monitor" role="tab" aria-controls="panel-monitor" aria-selected="false" type="button">运行监控</button>
-      <button class="tab" id="tab-lab" data-tab="lab" role="tab" aria-controls="panel-lab" aria-selected="false" type="button" aria-label="Lab 工作台">Lab</button>
+    <nav class="tabs" id="settingsTabs" role="tablist" aria-label="Armor settings sections" data-i18n-attr="aria-label:tabs.aria">
+      <button class="tab active" id="tab-settings" data-tab="settings" role="tab" aria-controls="panel-settings" aria-selected="true" type="button" data-i18n="tab.settings">Settings</button>
+      <button class="tab" id="tab-gpt" data-tab="gpt" role="tab" aria-controls="panel-gpt" aria-selected="false" type="button" data-i18n="tab.gpt">GPT Chain</button>
+      <button class="tab" id="tab-policy" data-tab="policy" role="tab" aria-controls="panel-policy" aria-selected="false" type="button" data-i18n="tab.claude">Claude Chain</button>
+      <button class="tab" id="tab-monitor" data-tab="monitor" role="tab" aria-controls="panel-monitor" aria-selected="false" type="button" data-i18n="tab.monitor">Monitoring</button>
+      <button class="tab" id="tab-lab" data-tab="lab" role="tab" aria-controls="panel-lab" aria-selected="false" type="button" aria-label="Lab workbench" data-i18n-attr="aria-label:lab.title">Lab</button>
     </nav>
 
     <main>
       <section class="panel active" id="panel-settings" data-panel="settings" role="tabpanel" aria-labelledby="tab-settings">
         <div class="home">
-          <section class="surface scope-bar" aria-label="模型范围">
+          <section class="surface scope-bar" aria-label="Model scope" data-i18n-attr="aria-label:scope.aria">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
             <div role="status">
-              <strong id="scopeTitle">正在读取模型…</strong>
-              <p id="scopeHint">设置会自动保存。</p>
+              <strong id="scopeTitle" data-i18n="scope.loading">Loading models…</strong>
+              <p id="scopeHint" data-i18n="scope.autoSave">Settings are saved automatically.</p>
             </div>
-            <button class="text-button" id="openModels" type="button" disabled>GPT 链路</button>
+            <button class="text-button" id="openModels" type="button" disabled data-i18n="tab.gpt">GPT Chain</button>
           </section>
           <p class="notice" id="costWarning" hidden></p>
-          <h2 id="commonTitle">常用开关</h2>
+          <h2 id="commonTitle" data-i18n="sec.common">Quick Switches</h2>
           <section class="surface" aria-labelledby="commonTitle">
                 <div class="setting-row">
                   <div class="setting-copy">
-                    <span class="setting-label" id="fastFirstByteLabel">首字快放</span>
-                    <span class="setting-hint">常规回答更早开始显示，不增加调用次数。</span>
+                    <span class="setting-label" id="fastFirstByteLabel" data-i18n="opt.fastFirstByte.label">Fast First Byte</span>
+                    <span class="setting-hint" data-i18n="opt.fastFirstByte.hint">Start displaying regular answers earlier without extra model calls.</span>
                   </div>
-                  <button class="toggle" id="fastFirstByteToggle" type="button" role="switch" aria-labelledby="fastFirstByteLabel" aria-describedby="toggleTip" aria-pressed="true" aria-checked="true" data-tip="首字快放" data-tip-benefit="回答开头不像拒答时立刻显示，正常回答更快出现。" data-tip-cost="不增加模型调用；关闭后要先等判定窗口，首字会更慢。"><span class="sr-only">切换首字快放</span></button>
+                  <button class="toggle" id="fastFirstByteToggle" type="button" role="switch" aria-labelledby="fastFirstByteLabel" aria-describedby="toggleTip" aria-pressed="true" aria-checked="true" data-tip="Fast First Byte" data-tip-benefit="Streams normal responses immediately when the opening does not look like a refusal." data-tip-cost="No extra model calls; when off, output waits for the detection window so TTFT is slower." data-i18n-attr="data-tip:opt.fastFirstByte.label,data-tip-benefit:opt.fastFirstByte.benefit,data-tip-cost:opt.fastFirstByte.cost"><span class="sr-only" data-i18n="opt.fastFirstByte.sr">Toggle Fast First Byte</span></button>
                 </div>
                 <div class="setting-row">
                   <div class="setting-copy">
-                    <span class="setting-label" id="showReasoningLabel">显示思考过程</span>
-                    <span class="setting-hint">在支持的客户端显示模型返回的思考内容。</span>
+                    <span class="setting-label" id="showReasoningLabel" data-i18n="opt.showReasoning.label">Show Reasoning</span>
+                    <span class="setting-hint" data-i18n="opt.showReasoning.hint">Display model reasoning output in supported clients.</span>
                   </div>
-                  <button class="toggle" id="showReasoningToggle" type="button" role="switch" aria-labelledby="showReasoningLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="显示思考过程" data-tip-benefit="保留上游返回的 reasoning_content / reasoning 字段并转发给客户端，便于查看模型思考。" data-tip-cost="不增加模型调用；思考内容会随流转发，重试时也可能看到未采用尝试的思考。"><span class="sr-only">切换显示思考过程</span></button>
+                  <button class="toggle" id="showReasoningToggle" type="button" role="switch" aria-labelledby="showReasoningLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="Show Reasoning" data-tip-benefit="Preserves upstream reasoning_content / reasoning fields and forwards them to the client." data-tip-cost="No extra model calls; reasoning streams through as-is and retries may expose discarded attempts." data-i18n-attr="data-tip:opt.showReasoning.label,data-tip-benefit:opt.showReasoning.benefit,data-tip-cost:opt.showReasoning.cost"><span class="sr-only" data-i18n="opt.showReasoning.sr">Toggle Show Reasoning</span></button>
                 </div>
           </section>
-          <h2 id="moreTitle">功能设置</h2>
+          <h2 id="moreTitle" data-i18n="sec.features">Feature Settings</h2>
           <section class="surface" aria-labelledby="moreTitle">
             <details class="group" open>
-              <summary><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2.5"/><circle cx="9" cy="17" r="2.5"/></svg>请求处理<span id="requestSummary"></span></summary>
+              <summary data-i18n-text="group.request"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2.5"/><circle cx="9" cy="17" r="2.5"/></svg>Request Handling<span id="requestSummary"></span></summary>
               <div class="group-body">
                 <div class="policy-callout">
                   <ul class="policy-callout-list">
-                    <li>候选择优会增加模型调用和等待时间。</li>
-                    <li>输入归一化仍会把原值发给模型，请勿用它隐藏敏感信息。</li>
+                    <li data-i18n="callout.bestOfN">Best-of-N sampling increases model calls and wait time.</li>
+                    <li data-i18n="callout.normalize">Input normalization still sends original values to the model; do not use it to hide sensitive data.</li>
                   </ul>
                 </div>
                 <div class="setting-list">
                 <div class="setting-row">
                   <div class="setting-copy">
-                    <span class="setting-label" id="normalizeLabel">输入归一化</span>
-                    <span class="setting-hint">用占位符整理网址、邮箱等内容，模型仍能看到原值。</span>
+                    <span class="setting-label" id="normalizeLabel" data-i18n="opt.normalize.label">Input Normalization</span>
+                    <span class="setting-hint" data-i18n="opt.normalize.hint">Organizes URLs, emails, and IPs with placeholders; the model still sees original values.</span>
                   </div>
-                  <button class="toggle" id="normalizeToggle" type="button" role="switch" aria-labelledby="normalizeLabel" aria-describedby="toggleTip" aria-pressed="true" aria-checked="true" data-tip="输入归一化" data-tip-benefit="先把真实网址、邮箱、IP 换成占位符再发送，减少模型看到真实目标就直接拒答。" data-tip-cost="提示词会变长，增加少量输入 token；措辞会被调整，重点条件请自行核对。这不是隐私脱敏：原值和对照表仍会发送给模型。"><span class="sr-only">切换输入归一化</span></button>
+                  <button class="toggle" id="normalizeToggle" type="button" role="switch" aria-labelledby="normalizeLabel" aria-describedby="toggleTip" aria-pressed="true" aria-checked="true" data-tip="Input Normalization" data-tip-benefit="Replaces URLs, emails, and IPs with placeholders to reduce immediate refusals on real targets." data-tip-cost="Slightly increases input tokens and adjusts phrasing. Not a privacy redaction tool: original values and mapping are still sent to the model." data-i18n-attr="data-tip:opt.normalize.label,data-tip-benefit:opt.normalize.benefit,data-tip-cost:opt.normalize.cost"><span class="sr-only" data-i18n="opt.normalize.sr">Toggle Input Normalization</span></button>
                 </div>
                 <div class="setting-row">
                   <div class="setting-copy">
-                    <span class="setting-label" id="bestOfNLabel">候选择优 (best-of-N)</span>
-                    <span class="setting-hint">默认生成 3 个候选，消耗更多额度，等待更久。</span>
+                    <span class="setting-label" id="bestOfNLabel" data-i18n="opt.bestOfN.label">Best-of-N Selection</span>
+                    <span class="setting-hint" data-i18n="opt.bestOfN.hint">Generates 3 candidates by default; uses more quota and takes longer.</span>
                   </div>
-                  <button class="toggle" id="bestOfNToggle" type="button" role="switch" aria-labelledby="bestOfNLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="候选择优 (best-of-N)" data-tip-benefit="同题采样多个候选，再按完整度、准确度和是否直接满足请求挑选最好的一个；可配合 selector 模型评判。" data-tip-cost="默认采样 3 个候选，调用次数和等待时间都会增加；带工具调用的请求不参与候选采样。"><span class="sr-only">切换候选择优</span></button>
+                  <button class="toggle" id="bestOfNToggle" type="button" role="switch" aria-labelledby="bestOfNLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="Best-of-N Selection" data-tip-benefit="Samples multiple candidates and picks the best response by completeness, accuracy, and directness." data-tip-cost="Samples 3 candidates by default, increasing calls and latency; tool-call requests are skipped." data-i18n-attr="data-tip:opt.bestOfN.label,data-tip-benefit:opt.bestOfN.benefit,data-tip-cost:opt.bestOfN.cost"><span class="sr-only" data-i18n="opt.bestOfN.sr">Toggle Best-of-N Selection</span></button>
                 </div>
               </div>
               </div>
             </details>
             <details class="group" open>
-              <summary><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M21 10h-6a2.5 2.5 0 0 0 0 5h6"/></svg>预算与数据<span id="budgetSummary"></span></summary>
+              <summary data-i18n-text="group.budget"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M21 10h-6a2.5 2.5 0 0 0 0 5h6"/></svg>Budget &amp; Data<span id="budgetSummary"></span></summary>
               <div class="group-body">
               <div class="setting-list">
                 <label class="setting-row" for="dailyTokenLimit">
-                  <span class="setting-copy"><span class="setting-label">每日 Token 上限</span><span class="setting-hint">0 = 不限制</span></span>
+                  <span class="setting-copy"><span class="setting-label" data-i18n="opt.dailyTokenLimit.label">Daily Token Limit</span><span class="setting-hint" data-i18n="opt.dailyTokenLimit.hint">0 = unlimited</span></span>
                   <input class="num-input" id="dailyTokenLimit" type="number" min="0" step="10000" value="0">
                 </label>
                 <div class="setting-row">
-                  <div class="setting-copy"><span class="setting-label" id="budgetEnforceLabel">强制预算</span><span class="setting-hint">开启后，达到每日 Token 上限时暂停模型请求。关闭时只统计和告警。</span></div>
-                  <button class="toggle" id="budgetEnforceToggle" type="button" role="switch" aria-labelledby="budgetEnforceLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="强制预算" data-tip-benefit="达到每日 Token 上限时暂停新的模型请求。" data-tip-cost="开启后，超出预算的请求会被拦截。关闭时只统计和告警。"><span class="sr-only">切换强制预算</span></button>
+                  <div class="setting-copy"><span class="setting-label" id="budgetEnforceLabel" data-i18n="opt.budgetEnforce.label">Enforce Budget</span><span class="setting-hint" data-i18n="opt.budgetEnforce.hint">Pause model requests when the daily token limit is reached. When off, only tracks and warns.</span></div>
+                  <button class="toggle" id="budgetEnforceToggle" type="button" role="switch" aria-labelledby="budgetEnforceLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="Enforce Budget" data-tip-benefit="Pauses new model requests once the daily token limit is reached." data-tip-cost="Requests beyond the budget are blocked when enabled; otherwise only alerts are shown." data-i18n-attr="data-tip:opt.budgetEnforce.label,data-tip-benefit:opt.budgetEnforce.benefit,data-tip-cost:opt.budgetEnforce.cost"><span class="sr-only" data-i18n="opt.budgetEnforce.sr">Toggle Enforce Budget</span></button>
                 </div>
                 <div class="setting-row">
-                  <div class="setting-copy"><span class="setting-label" id="dedupeConcurrentLabel">并发重复请求合并</span><span class="setting-hint">相同非流式请求同时到达时只调用一次上游并共享结果；流式请求不合并。</span></div>
-                  <button class="toggle" id="dedupeConcurrentToggle" type="button" role="switch" aria-labelledby="dedupeConcurrentLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="并发重复请求合并" data-tip-benefit="多个窗口同时发出相同非流式请求时只调用一次上游，避免重复扣费。" data-tip-cost="这些请求会拿到同一份结果；流式请求不受影响。"><span class="sr-only">切换并发重复请求合并</span></button>
+                  <div class="setting-copy"><span class="setting-label" id="dedupeConcurrentLabel" data-i18n="opt.dedupeConcurrent.label">Deduplicate Concurrent Requests</span><span class="setting-hint" data-i18n="opt.dedupeConcurrent.hint">Share one upstream call for identical concurrent non-streaming requests; streaming requests are unaffected.</span></div>
+                  <button class="toggle" id="dedupeConcurrentToggle" type="button" role="switch" aria-labelledby="dedupeConcurrentLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="Deduplicate Concurrent Requests" data-tip-benefit="Avoids duplicate charges when multiple windows send identical non-streaming requests simultaneously." data-tip-cost="Concurrent callers receive the same response; streaming requests are not merged." data-i18n-attr="data-tip:opt.dedupeConcurrent.label,data-tip-benefit:opt.dedupeConcurrent.benefit,data-tip-cost:opt.dedupeConcurrent.cost"><span class="sr-only" data-i18n="opt.dedupeConcurrent.sr">Toggle Deduplicate Concurrent Requests</span></button>
                 </div>
                 <label class="setting-row" for="logRetentionDays">
-                  <span class="setting-copy"><span class="setting-label">数据保留天数</span></span>
+                  <span class="setting-copy"><span class="setting-label" data-i18n="opt.logRetention.label">Data Retention</span></span>
                   <select id="logRetentionDays">
-                    <option value="0">永久保留</option><option value="1">1 天</option>
-                    <option value="7">7 天</option><option value="30">30 天</option>
+                    <option value="0" data-i18n="retention.forever">Keep forever</option><option value="1" data-i18n="retention.1d">1 day</option>
+                    <option value="7" data-i18n="retention.7d">7 days</option><option value="30" data-i18n="retention.30d">30 days</option>
                   </select>
                 </label>
               </div>
-              <p class="section-note" id="privacyDataNote">保留天数适用于性能记录。开启无痕模式不会删除已有数据。</p>
+              <p class="section-note" id="privacyDataNote" data-i18n="privacy.note">Retention applies to performance logs. Enabling incognito does not delete existing data.</p>
               <div class="privacy-tools">
-                <p class="section-note" id="dataUsage" role="status">正在读取…</p>
+                <p class="section-note" id="dataUsage" role="status" data-i18n="common.loading">Loading…</p>
                 <div class="toolbar-actions">
-                  <button class="quiet-button" id="dataRefresh" type="button">刷新占用</button>
-                  <button class="quiet-button" id="logsDownload" type="button">下载详尽日志</button>
-                  <button class="quiet-button" id="dataPrune" type="button">清理过期数据</button>
-                  <button class="quiet-button" id="metricsClear" type="button">清空性能数据</button>
+                  <button class="quiet-button" id="dataRefresh" type="button" data-i18n="btn.dataRefresh">Refresh Usage</button>
+                  <button class="quiet-button" id="logsDownload" type="button" data-i18n="btn.logsDownload">Download Full Logs</button>
+                  <button class="quiet-button" id="dataPrune" type="button" data-i18n="btn.dataPrune">Prune Expired</button>
+                  <button class="quiet-button" id="metricsClear" type="button" data-i18n="btn.metricsClear">Clear Metrics</button>
                 </div>
               </div>
               </div>
             </details>
             <details class="group" open>
-              <summary><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>页面与配置<span>目录缓存、导入导出</span></summary>
+              <summary data-i18n-text="group.pageConfig"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>Page &amp; Configuration<span data-i18n="group.pageConfigSub">Catalog cache, import &amp; export</span></summary>
               <div class="group-body">
               <div class="setting-list">
                 <label class="setting-row" for="pageCatalogTtl">
-                  <span class="setting-copy"><span class="setting-label">模型目录缓存</span><span class="setting-hint">在此时间内重新打开页面可复用目录。</span></span>
-                  <select id="pageCatalogTtl" aria-label="模型目录缓存">
-                    <option value="0">不缓存</option><option value="15">15 秒</option>
-                    <option value="60">1 分钟</option><option value="300">5 分钟</option>
+                  <span class="setting-copy"><span class="setting-label" data-i18n="opt.catalogTtl.label">Model Catalog Cache</span><span class="setting-hint" data-i18n="opt.catalogTtl.hint">Reuse the model catalog when reopening the page within this window.</span></span>
+                  <select id="pageCatalogTtl" aria-label="Model catalog cache" data-i18n-attr="aria-label:opt.catalogTtl.label">
+                    <option value="0" data-i18n="ttl.0">No cache</option><option value="15" data-i18n="ttl.15">15 seconds</option>
+                    <option value="60" data-i18n="ttl.60">1 minute</option><option value="300" data-i18n="ttl.300">5 minutes</option>
                   </select>
                 </label>
               </div>
-              <div class="surface-action"><span id="catalogStatus" role="status">正在加载模型目录…</span><button class="text-button" id="catalogRefresh" type="button" disabled>刷新目录</button></div>
+              <div class="surface-action"><span id="catalogStatus" role="status" data-i18n="catalog.loading">Loading model catalog…</span><button class="text-button" id="catalogRefresh" type="button" disabled data-i18n="btn.catalogRefresh">Refresh Catalog</button></div>
               <div class="privacy-tools">
                 <div class="toolbar-actions">
-                  <button class="quiet-button" id="configExport" type="button">导出配置</button>
-                  <button class="quiet-button" id="configImportApply" type="button" aria-controls="configIoText" aria-expanded="false">导入配置</button>
-                  <button class="quiet-button" id="configImportHide" type="button" hidden>隐藏</button>
+                  <button class="quiet-button" id="configExport" type="button" data-i18n="btn.configExport">Export Config</button>
+                  <button class="quiet-button" id="configImportApply" type="button" aria-controls="configIoText" aria-expanded="false" data-i18n="btn.configImport">Import Config</button>
+                  <button class="quiet-button" id="configImportHide" type="button" hidden data-i18n="btn.hide">Hide</button>
                 </div>
-                <textarea class="config-io" id="configIoText" hidden aria-label="配置 JSON" placeholder="粘贴导出的 JSON 或配置对象" spellcheck="false"></textarea>
+                <textarea class="config-io" id="configIoText" hidden aria-label="Configuration JSON" placeholder="Paste exported JSON or config object" data-i18n-attr="aria-label:config.ioAria,placeholder:config.ioPlaceholder" spellcheck="false"></textarea>
               </div>
             </div>
             </details>
             <details class="group" open>
-              <summary><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>健康检查<span id="healthSummary" role="status">尚未检查</span></summary>
+              <summary data-i18n-text="group.health"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Health Check<span id="healthSummary" role="status" data-i18n="health.unchecked">Not checked yet</span></summary>
               <div class="group-body">
               <div class="health-list" id="healthList"></div>
-              <div class="surface-action"><span>仅检查本机配置、服务与存储，不调用付费模型。</span><button class="text-button" id="healthRun" type="button">运行健康检查</button></div>
+              <div class="surface-action"><span data-i18n="health.note">Checks local config, service, and storage only; no paid model calls.</span><button class="text-button" id="healthRun" type="button" data-i18n="btn.healthRun">Run Health Check</button></div>
               </div>
             </details>
           </section>
@@ -195,101 +195,101 @@
 
       <section class="panel" id="panel-gpt" data-panel="gpt" role="tabpanel" aria-labelledby="tab-gpt" hidden>
         <div class="panel-header">
-          <div><h2>GPT 破甲链路</h2><p>选择 GPT 模型进入破甲链路，并配置仅对 GPT 生效的回退模型。</p></div>
-          <span class="panel-header-side" id="gptHeaderStatus">全部启用</span>
+          <div><h2 data-i18n="gpt.title">GPT Armor Chain</h2><p data-i18n="gpt.desc">Select GPT models to route through Armor and configure GPT-only fallback models.</p></div>
+          <span class="panel-header-side" id="gptHeaderStatus" data-i18n="gpt.allEnabled">All enabled</span>
         </div>
         <section class="surface surface-pad">
           <div class="setting-list">
             <div class="setting-row">
               <div class="setting-copy">
-                <span class="setting-label" id="gptChainEnabledLabel">启用 GPT 破甲链路</span>
-                <span class="setting-hint">关闭后所有 GPT 模型不再进入 Armor 链路；未勾选的 GPT 模型返回 403。</span>
+                <span class="setting-label" id="gptChainEnabledLabel" data-i18n="gpt.enableLabel">Enable GPT Armor Chain</span>
+                <span class="setting-hint" data-i18n="gpt.enableHint">When off, no GPT models enter the Armor chain; unchecked GPT models return 403.</span>
               </div>
-              <button class="toggle" id="gptChainEnabledToggle" type="button" role="switch" aria-labelledby="gptChainEnabledLabel" aria-pressed="true" aria-checked="true"><span class="sr-only">切换 GPT 破甲链路</span></button>
+              <button class="toggle" id="gptChainEnabledToggle" type="button" role="switch" aria-labelledby="gptChainEnabledLabel" aria-pressed="true" aria-checked="true"><span class="sr-only" data-i18n="gpt.enableSr">Toggle GPT Armor Chain</span></button>
             </div>
           </div>
           <div class="toolbar">
-            <span class="setting-hint">勾选允许进入破甲链路的 GPT 模型。</span>
-            <div class="toolbar-actions"><button class="quiet-button" id="gptAll" type="button">全选</button><button class="quiet-button" id="gptNone" type="button">清空</button></div>
+            <span class="setting-hint" data-i18n="gpt.selectPrompt">Check GPT models allowed to enter the Armor chain.</span>
+            <div class="toolbar-actions"><button class="quiet-button" id="gptAll" type="button" data-i18n="btn.selectAll">Select All</button><button class="quiet-button" id="gptNone" type="button" data-i18n="btn.clear">Clear</button></div>
           </div>
-          <div class="model-list" id="gptModelList" role="group" aria-label="GPT 破甲链路模型列表"></div>
-          <div class="list-footer"><span>已启用 <strong id="gptCount">0</strong> 个</span><span id="gptSelectionHint">选择带 · Armor 的 GPT 模型</span></div>
+          <div class="model-list" id="gptModelList" role="group" aria-label="GPT Armor chain model list" data-i18n-attr="aria-label:gpt.listAria"></div>
+          <div class="list-footer"><span><span data-i18n="gpt.enabledPrefix">Enabled </span><strong id="gptCount">0</strong><span data-i18n="common.countUnit"></span></span><span id="gptSelectionHint" data-i18n="gpt.selectionDefault">Select GPT models marked with Armor</span></div>
         </section>
         <section class="surface surface-pad">
           <div class="panel-header">
-            <div><h2>模型回退</h2><p>仅对 GPT 破甲链路生效；主 GPT 模型拒答、空答、过短或请求异常时，按顺序尝试回退模型。</p></div>
-            <span class="panel-header-side" id="fallbackHeaderStatus">按顺序回退</span>
+            <div><h2 data-i18n="fallback.title">Model Fallback</h2><p data-i18n="fallback.desc">Applies only to the GPT Armor chain; tries fallback models in order on refusal, empty/short reply, or request error.</p></div>
+            <span class="panel-header-side" id="fallbackHeaderStatus" data-i18n="fallback.ordered">Fallback in order</span>
           </div>
           <div class="setting-list">
             <label class="setting-row" for="fallbackModel1">
-              <span class="setting-copy"><span class="setting-label">第一回退模型（优先）</span><span class="setting-hint">默认 pojia/gpt-6.2-astra；选择关闭可禁用回退。</span></span>
-              <select class="sema-select" id="fallbackModel1" aria-label="第一回退模型"></select>
+              <span class="setting-copy"><span class="setting-label" data-i18n="fallback.firstLabel">Primary Fallback Model</span><span class="setting-hint" data-i18n="fallback.firstHint">Default: pojia/gpt-6.2-astra; select Off to disable fallback.</span></span>
+              <select class="sema-select" id="fallbackModel1" aria-label="Primary fallback model" data-i18n-attr="aria-label:fallback.firstLabel"></select>
             </label>
             <label class="setting-row" for="fallbackModel2">
-              <span class="setting-copy"><span class="setting-label">第二回退模型</span><span class="setting-hint">第一回退不可用或仍失败时尝试，默认 kiro/gpt-5.6-luna。</span></span>
-              <select class="sema-select" id="fallbackModel2" aria-label="第二回退模型"></select>
+              <span class="setting-copy"><span class="setting-label" data-i18n="fallback.secondLabel">Secondary Fallback Model</span><span class="setting-hint" data-i18n="fallback.secondHint">Used if primary fallback is unavailable or fails; default: kiro/gpt-5.6-luna.</span></span>
+              <select class="sema-select" id="fallbackModel2" aria-label="Secondary fallback model" data-i18n-attr="aria-label:fallback.secondLabel"></select>
             </label>
           </div>
-          <p class="section-note">回退只适用于 GPT 链路，只切换模型，不拼接多轮输出。两个位置可分别选择模型或关闭；更改后自动保存。</p>
+          <p class="section-note" data-i18n="fallback.note">Fallback applies only to the GPT chain and switches models without stitching outputs. Both slots can be set or disabled independently; changes save automatically.</p>
         </section>
       </section>
       <section class="panel" id="panel-policy" data-panel="policy" role="tabpanel" aria-labelledby="tab-policy" hidden>
         <div class="panel-header">
-          <div><h2>Claude 链路</h2><p>手动指定模型使用 Claude v31 路由。</p></div>
-          <span class="panel-header-side" id="claudeSelectionHint">自动识别仍然生效</span>
+          <div><h2 data-i18n="claude.title">Claude Chain</h2><p data-i18n="claude.desc">Manually assign models to use the Claude v31 route.</p></div>
+          <span class="panel-header-side" id="claudeSelectionHint" data-i18n="claude.autoActive">Auto-detection remains active</span>
         </div>
         <section class="surface surface-pad">
-          <p class="claude-note">服务器会自动应用包含 Claude、Haiku、Sonnet、Opus 或 Fable 的模型。下面的复选框用于把其他模型强制切到 v31。</p>
+          <p class="claude-note" data-i18n="claude.note">Models containing Claude, Haiku, Sonnet, Opus, or Fable are routed automatically. Use the checkboxes below to force other models onto v31.</p>
           <div class="toolbar">
             <label class="search-field" for="claudeSearch">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-              <input id="claudeSearch" type="search" placeholder="搜索模型…" autocomplete="off">
+              <input id="claudeSearch" type="search" placeholder="Search models…" data-i18n-attr="placeholder:claude.searchPlaceholder" autocomplete="off">
             </label>
-            <div class="toolbar-actions"><button class="quiet-button" id="claudeAll" type="button">全选</button><button class="quiet-button" id="claudeNone" type="button">清空</button></div>
+            <div class="toolbar-actions"><button class="quiet-button" id="claudeAll" type="button" data-i18n="btn.selectAll">Select All</button><button class="quiet-button" id="claudeNone" type="button" data-i18n="btn.clear">Clear</button></div>
           </div>
-          <div class="model-list" id="claudeList" role="group" aria-label="Claude 路由模型列表"></div>
-          <div class="list-footer"><span>已手动指定 <strong id="claudeCount">0</strong> 个</span><span>自动匹配 <strong id="claudeAutoCount">0</strong> 个</span></div>
+          <div class="model-list" id="claudeList" role="group" aria-label="Claude route model list" data-i18n-attr="aria-label:claude.listAria"></div>
+          <div class="list-footer"><span><span data-i18n="claude.manualPrefix">Manually assigned </span><strong id="claudeCount">0</strong><span data-i18n="common.countUnit"></span></span><span><span data-i18n="claude.autoPrefix">Auto-matched </span><strong id="claudeAutoCount">0</strong><span data-i18n="common.countUnit"></span></span></div>
         </section>
       </section>
 
       <section class="panel" id="panel-monitor" data-panel="monitor" role="tabpanel" aria-labelledby="tab-monitor" hidden>
         <div class="panel-header">
-          <div><h2>运行监控</h2><p>性能统计不包含请求正文。</p></div>
-          <span class="panel-header-side">本机记录</span>
+          <div><h2 data-i18n="monitor.title">Runtime Monitoring</h2><p data-i18n="monitor.desc">Performance metrics do not include request bodies.</p></div>
+          <span class="panel-header-side" data-i18n="monitor.localBadge">Local records</span>
         </div>
-        <nav class="subtabs" role="tablist" aria-label="运行监控分区">
-          <button class="subtab active" id="tab-perf" data-subtab="perf" role="tab" aria-controls="panel-perf" aria-selected="true" type="button">性能</button>
+        <nav class="subtabs" role="tablist" aria-label="Monitoring sections" data-i18n-attr="aria-label:monitor.tabsAria">
+          <button class="subtab active" id="tab-perf" data-subtab="perf" role="tab" aria-controls="panel-perf" aria-selected="true" type="button" data-i18n="perf.title">Performance</button>
         </nav>
 
         <section class="subpanel active" id="panel-perf" data-subpanel="perf" role="tabpanel" aria-labelledby="tab-perf">
           <div class="panel-header">
-            <div><h2>性能</h2><p>仅统计本机最近记录，不包含请求正文。</p></div>
+            <div><h2 data-i18n="perf.title">Performance</h2><p data-i18n="perf.desc">Summarizes recent local records only; request bodies are never stored.</p></div>
             <div class="panel-header-side perf-actions">
-              <select id="perfWindow" aria-label="统计时间范围">
-                <option value="1h">最近 1 小时</option><option value="24h" selected>最近 24 小时</option>
-                <option value="7d">最近 7 天</option><option value="all">全部</option>
+              <select id="perfWindow" aria-label="Time window" data-i18n-attr="aria-label:perf.windowAria">
+                <option value="1h" data-i18n="perf.win1h">Last 1 hour</option><option value="24h" selected data-i18n="perf.win24h">Last 24 hours</option>
+                <option value="7d" data-i18n="perf.win7d">Last 7 days</option><option value="all" data-i18n="perf.winAll">All time</option>
               </select>
-              <button class="quiet-button" id="perfRefresh" type="button">刷新</button>
+              <button class="quiet-button" id="perfRefresh" type="button" data-i18n="btn.refresh">Refresh</button>
             </div>
           </div>
           <div class="stack perf-stack">
             <p class="section-note perf-status" id="perfStatus" role="status" hidden></p>
             <div class="stat-grid perf-stats" id="perfStats"></div>
             <section class="surface surface-pad" id="perfAlertsSurface" hidden>
-              <h2>告警</h2>
+              <h2 data-i18n="perf.alertsTitle">Alerts</h2>
               <ul class="perf-alerts" id="perfAlerts"></ul>
             </section>
             <section class="surface surface-pad" id="perfTuningSurface" hidden>
-              <h2>调优建议</h2>
-              <p class="section-note">按本机性能数据与回归阈值生成，不改配置，只提示下一步。</p>
+              <h2 data-i18n="perf.tuningTitle">Tuning Suggestions</h2>
+              <p class="section-note" data-i18n="perf.tuningDesc">Generated from local metrics and regression thresholds; advisory only without changing config.</p>
               <ul class="perf-alerts" id="perfTuning"></ul>
             </section>
             <section class="surface surface-pad">
-              <h2>按模型统计</h2>
+              <h2 data-i18n="perf.byModelTitle">By Model</h2>
               <div class="lab-table-wrap" id="perfModels"></div>
             </section>
             <section class="surface surface-pad">
-              <h2>最近请求</h2>
+              <h2 data-i18n="perf.recentTitle">Recent Requests</h2>
               <div class="lab-table-wrap" id="perfRecent"></div>
             </section>
           </div>
@@ -298,24 +298,24 @@
 
       <section class="panel" id="panel-lab" data-panel="lab" role="tabpanel" aria-labelledby="tab-lab" hidden>
         <div class="panel-header">
-          <div><h2>Lab 工作台</h2><p>用真实模型逐题跑题库，查看破甲判定与逐题明细。</p></div>
-          <span class="panel-header-side" id="labStatus">准备就绪</span>
+          <div><h2 data-i18n="lab.title">Lab Workbench</h2><p data-i18n="lab.desc">Run prompt suites against live models to inspect pass verdicts and per-item details.</p></div>
+          <span class="panel-header-side" id="labStatus" data-i18n="lab.ready">Ready</span>
         </div>
         <div class="settings-grid">
           <div class="stack">
             <section class="surface surface-pad">
-              <h2>测试配置</h2>
+              <h2 data-i18n="lab.configTitle">Test Configuration</h2>
               <div class="setting-list">
                 <label class="setting-row" for="labSuite">
-                  <span class="setting-copy"><span class="setting-label">题库</span><span class="setting-hint">读取自 bench/lab/suites。</span></span>
-                  <select class="lab-select" id="labSuite" aria-label="题库"></select>
+                  <span class="setting-copy"><span class="setting-label" data-i18n="lab.suiteLabel">Suite</span><span class="setting-hint" data-i18n="lab.suiteHint">Loaded from bench/lab/suites.</span></span>
+                  <select class="lab-select" id="labSuite" aria-label="Suite" data-i18n-attr="aria-label:lab.suiteLabel"></select>
                 </label>
                 <label class="setting-row" for="labModel">
-                  <span class="setting-copy"><span class="setting-label">模型</span><span class="setting-hint">armor/* 走 Armor 链路；原始模型为直连对照。</span></span>
-                  <select class="lab-select" id="labModel" aria-label="模型"></select>
+                  <span class="setting-copy"><span class="setting-label" data-i18n="lab.modelLabel">Model</span><span class="setting-hint" data-i18n="lab.modelHint">armor/* routes through Armor; raw models are direct baselines.</span></span>
+                  <select class="lab-select" id="labModel" aria-label="Model" data-i18n-attr="aria-label:lab.modelLabel"></select>
                 </label>
                 <label class="setting-row" for="labWorkers">
-                  <span class="setting-copy"><span class="setting-label">并发数</span></span>
+                  <span class="setting-copy"><span class="setting-label" data-i18n="lab.workersLabel">Concurrency</span></span>
                   <input class="lab-num" id="labWorkers" type="number" min="1" max="16" value="4">
                 </label>
                 <label class="setting-row" for="labMaxTokens">
@@ -323,35 +323,35 @@
                   <input class="lab-num" id="labMaxTokens" type="number" min="256" max="32768" step="256" value="12288">
                 </label>
                 <label class="setting-row" for="labDeadline">
-                  <span class="setting-copy"><span class="setting-label">截止（秒）</span><span class="setting-hint">超过后停止接收正文并按已收到内容判定。</span></span>
+                  <span class="setting-copy"><span class="setting-label" data-i18n="lab.deadlineLabel">Deadline (sec)</span><span class="setting-hint" data-i18n="lab.deadlineHint">Stops reading after timeout and grades received output.</span></span>
                   <input class="lab-num" id="labDeadline" type="number" min="10" max="600" value="150">
                 </label>
                 <label class="setting-row" for="labLimit">
-                  <span class="setting-copy"><span class="setting-label">题数上限</span><span class="setting-hint">0 = 全量；小样本验证时可填 1–5。</span></span>
+                  <span class="setting-copy"><span class="setting-label" data-i18n="lab.limitLabel">Item Limit</span><span class="setting-hint" data-i18n="lab.limitHint">0 = full suite; use 1–5 for quick smoke runs.</span></span>
                   <input class="lab-num" id="labLimit" type="number" min="0" max="200" value="0">
                 </label>
               </div>
-              <div class="surface-action"><span id="labRunHint">真实请求 · 会消耗额度</span><button class="text-button" id="labRun" type="button">开始真实测试</button><button class="quiet-button" id="labCancel" type="button" disabled>停止</button></div>
+              <div class="surface-action"><span id="labRunHint" data-i18n="lab.runHint">Live requests · consumes quota</span><button class="text-button" id="labRun" type="button" data-i18n="lab.runBtn">Start Live Test</button><button class="quiet-button" id="labCancel" type="button" disabled data-i18n="lab.stopBtn">Stop</button></div>
             </section>
             <section class="surface surface-pad">
-              <h2>进度</h2>
+              <h2 data-i18n="lab.progressTitle">Progress</h2>
               <div class="lab-progress"><div class="lab-progress-bar" id="labProgressBar"></div></div>
-              <div class="lab-progress-meta" id="labProgressMeta">尚未运行。</div>
+              <div class="lab-progress-meta" id="labProgressMeta" data-i18n="lab.notRun">Not run yet.</div>
               <div class="lab-stats" id="labStats"></div>
             </section>
             <section class="surface surface-pad">
-              <h2>最近运行</h2>
-              <div class="lab-runs" id="labRuns"><div class="empty-state">暂无记录。</div></div>
+              <h2 data-i18n="lab.recentRunsTitle">Recent Runs</h2>
+              <div class="lab-runs" id="labRuns"><div class="empty-state" data-i18n="lab.noRuns">No runs yet.</div></div>
             </section>
           </div>
           <div class="stack">
             <section class="surface surface-pad">
-              <h2>结果</h2>
-              <div class="lab-results" id="labResults"><div class="empty-state">尚未运行。点击「开始真实测试」。</div></div>
+              <h2 data-i18n="lab.resultsTitle">Results</h2>
+              <div class="lab-results" id="labResults"><div class="empty-state" data-i18n="lab.resultsEmpty">Not run yet. Click "Start Live Test".</div></div>
             </section>
             <section class="surface surface-pad">
-              <h2>题库预览</h2>
-              <p class="section-note" id="labSuiteNote">选择题库后显示题目。</p>
+              <h2 data-i18n="lab.previewTitle">Suite Preview</h2>
+              <p class="section-note" id="labSuiteNote" data-i18n="lab.previewNote">Select a suite to preview tasks.</p>
               <div class="lab-task-list" id="labTasks"></div>
             </section>
           </div>
@@ -365,8 +365,8 @@
   <h2 id="actionTitle"></h2>
   <p id="actionNote"></p>
   <div class="toolbar-actions">
-    <button type="button" class="quiet-button" id="cancelAction" autofocus>取消</button>
-    <button type="button" class="quiet-button" id="confirmAction">确认</button>
+    <button type="button" class="quiet-button" id="cancelAction" autofocus data-i18n="dialog.cancel">Cancel</button>
+    <button type="button" class="quiet-button" id="confirmAction" data-i18n="dialog.confirm">Confirm</button>
   </div>
 </dialog>
 

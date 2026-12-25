@@ -131,7 +131,7 @@ test("a disclaimer-shaped reply is retried and does not pass through as delivere
 test("the page exposes the normalize setting and includes the module in the package", () => {
   const html = readFileSync(new URL("../page/ui.html", import.meta.url), "utf8");
   assert.match(html, /id="normalizeToggle"/);
-  assert.match(html, /输入归一化/);
+  assert.match(html, /Input Normalization/);
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.ok(pkg.files.includes("normalize.mjs"));
 });

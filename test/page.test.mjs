@@ -276,7 +276,7 @@ test('page refresh reloads the document and the reload endpoint stays compatible
   const htmlRev = htmlResponse.headers.get('x-armor-ui-rev') || '';
   const jsResponse = await fetch(origin + '/ui.js');
   const js = await jsResponse.text();
-  assert.match(html, /aria-label="刷新页面"/);
+  assert.match(html, /aria-label="Refresh page"/);
   assert.match(html, /href="ui\.css\?v=[0-9a-f]{12}"/);
   assert.match(html, /src="ui\.js\?v=[0-9a-f]{12}"/);
   assert.match(htmlRev, /^[0-9a-f]{12}$/);
@@ -424,3 +424,46 @@ test('boot.js preserves proxy mount prefix, query parameters, and #theme hash wi
   assert.equal(saved.status, 200);
   assert.equal((await saved.json()).config.bestOfN, true);
 });
+
+test('UI defaults to English and keeps complete EN/ZH i18n parity', () => {
+  const indexHtml = readFileSync(new URL('../page/index.html', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../page/ui.html', import.meta.url), 'utf8');
+  const js = readFileSync(new URL('../page/ui.js', import.meta.url), 'utf8');
+
+  assert.match(indexHtml, /<html lang="en">/);
+  assert.match(html, /<html lang="en">/);
+  assert.match(html, /<title>Armor Settings<\/title>/);
+  assert.match(html, /id="langToggle"/);
+  assert.match(js, /return 'en';/);
+
+  const match = js.match(/const I18N = (\{[\s\S]*?\n  \});/);
+  assert.ok(match, 'I18N dictionary missing in page/ui.js');
+  const dict = new Function('return ' + match[1])();
+  const enKeys = new Set(Object.keys(dict.en));
+  const zhKeys = new Set(Object.keys(dict.zh));
+  assert.deepEqual([...enKeys].filter((k) => !zhKeys.has(k)), []);
+  assert.deepEqual([...zhKeys].filter((k) => !enKeys.has(k)), []);
+
+  // Verify placeholder parity between EN and ZH
+  for (const key of enKeys) {
+    const enVars = [...dict.en[key].matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+    const zhVars = [...dict.zh[key].matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+    assert.deepEqual(zhVars, enVars, `placeholder mismatch on key ${key}`);
+  }
+
+  // Verify every data-i18n, data-i18n-text, data-i18n-attr key in ui.html exists in I18N.en
+  const htmlKeys = new Set();
+  for (const m of html.matchAll(/data-i18n(?:|-text)="([^"]+)"/g)) htmlKeys.add(m[1]);
+  for (const m of html.matchAll(/data-i18n-attr="([^"]+)"/g)) {
+    for (const pair of m[1].split(',')) {
+      const idx = pair.indexOf(':');
+      if (idx > 0) htmlKeys.add(pair.slice(idx + 1).trim());
+    }
+  }
+  assert.deepEqual([...htmlKeys].filter((k) => !enKeys.has(k)), []);
+
+  // Verify every literal t('...') call in ui.js exists in I18N.en
+  const jsKeys = [...new Set([...js.matchAll(/\bt\('([^']+)'/g)].map((m) => m[1]))];
+  assert.deepEqual(jsKeys.filter((k) => !enKeys.has(k)), []);
+});
+
