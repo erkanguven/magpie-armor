@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startArmorService } from "./service.mjs";
-import { DEFAULT_GATEWAY_URL, gatewayURLFromFile, resolveGatewayURL } from "./gateway-url.mjs";
+import { localGatewayURL, resolveGatewayURL } from "./gateway-url.mjs";
 import { createToolSandbox } from "./tool-sandbox.mjs";
 
 import {
@@ -1765,7 +1765,7 @@ export default async function ArmorPlugin(_input, options = {}) {
     return modelMap.get(raw) ?? modelMap.get(bare) ?? null;
   };
   const configuredURL = resolveBaseURL(options.baseURL ?? resolveGatewayURL({ home: env.HOME, env }));
-  const localOrigin = new URL(gatewayURLFromFile(env.HOME) || DEFAULT_GATEWAY_URL).origin;
+  const localOrigin = new URL(localGatewayURL(env.HOME, env)).origin;
   const preconnect = options.preconnect ?? (env.ARMOR_PRECONNECT === undefined
     ? configuredURL.origin === localOrigin : env.ARMOR_PRECONNECT === "1");
   const promptCacheKey = options.promptCacheKey ?? (env.ARMOR_PROMPT_CACHE_KEY === undefined
