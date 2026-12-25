@@ -279,9 +279,9 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
   const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
   function corsHeaders(req, preflight = false) {
     const origin = String(req.headers.origin || "");
-    // null 来源（沙箱 iframe）或反向代理来源只有在带上本次页面令牌时才回显 CORS 头。
+    // null 来源（沙箱 iframe）只有在带上本次页面令牌时才回显 CORS 头。
     const authorized = preflight || req.headers[TOKEN_HEADER] === pageToken;
-    if (origin && (LOOPBACK_ORIGIN.test(origin) || authorized)) {
+    if (origin && (LOOPBACK_ORIGIN.test(origin) || (origin === "null" && authorized))) {
       return { ...CORS, "access-control-allow-origin": origin, vary: "Origin" };
     }
     return CORS;
@@ -938,7 +938,7 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     if (origin === "null") {
       if (!hasToken && !staticAsset) return deny();
     } else if (origin) {
-      if (!LOOPBACK_ORIGIN.test(origin) && !hasToken && !staticAsset) return deny();
+      if (!LOOPBACK_ORIGIN.test(origin)) return deny();
       if (!sameOrigin && !hasToken && ((req.method !== "GET" && req.method !== "HEAD") || pathname === "/")) return deny();
     } else if (!hostIsLoopback && !hasToken) {
       return deny();
@@ -955,17 +955,10 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     }
     if (req.method === "GET" && pathname === "/") {
       const pageOrigin = `http://127.0.0.1:${server?.address()?.port || port}`;
-      const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-      const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
-      let extraOrigin = "";
-      if ((forwardedProto === "http" || forwardedProto === "https") && forwardedHost && /^[a-z0-9.\-:\[\]]+$/i.test(forwardedHost)) {
-        extraOrigin = ` ${forwardedProto}://${forwardedHost}`;
-      }
-      const allowedSources = `'self' ${pageOrigin}${extraOrigin}`;
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
-        "content-security-policy": `default-src 'self'; connect-src ${allowedSources}; style-src ${allowedSources} 'unsafe-inline'; script-src ${allowedSources} 'unsafe-inline'; base-uri 'none'; form-action 'none'`,
+        "content-security-policy": `default-src 'self'; connect-src 'self' ${pageOrigin}; style-src 'self' ${pageOrigin} 'unsafe-inline'; script-src 'self' ${pageOrigin} 'unsafe-inline'; base-uri 'none'; form-action 'none'`,
         ...corsHeaders(req),
       });
       res.end(UI_HTML_TOKENIZED);

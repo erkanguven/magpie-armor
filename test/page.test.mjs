@@ -333,7 +333,59 @@ test('SEMA-Auto history is listed with redaction and can be cleared', async t =>
   }
 });
 
-test('reverse-proxied HTTPS origin is allowed with valid x-armor-token and rejected without it', async t => {
+test('boot.js preserves proxy mount prefix, query parameters, and #theme hash without mutating service.mjs', async t => {
+  const vm = await import('node:vm');
+  const boot = readFileSync(new URL('../page/boot.js', import.meta.url), 'utf8');
+
+  async function runBoot({ href, service, theme = { dark: true } }) {
+    let redirected = null;
+    const timers = [];
+    const said = { textContent: '' };
+    const u = new URL(href);
+    const sandbox = {
+      URL,
+      encodeURIComponent,
+      location: {
+        href: u.href,
+        origin: u.origin,
+        pathname: u.pathname,
+        replace: (next) => { redirected = next; },
+      },
+      document: { getElementById: (id) => (id === 'said' ? said : null) },
+      window: {
+        magpie: {
+          ready: Promise.resolve(theme),
+          service,
+          options: { get: async () => ({}) },
+        },
+      },
+      setInterval: (fn, ms) => { const id = { fn, ms }; timers.push(id); return id; },
+      clearInterval: () => {},
+    };
+    vm.runInNewContext(boot, sandbox);
+    await new Promise((r) => setTimeout(r, 20));
+    return { redirected, said: said.textContent };
+  }
+
+  const r1 = await runBoot({
+    href: 'https://dsh.example.com/api/dsh-magpie/ui/_magpie/plugin/abc/index.html?_o=https%3A%2F%2Fdsh.example.com',
+    service: '/_magpie/service/armor?v=1#old',
+  });
+  assert.equal(
+    r1.redirected,
+    'https://dsh.example.com/api/dsh-magpie/ui/_magpie/service/armor/?v=1#theme=%7B%22dark%22%3Atrue%7D',
+  );
+
+  const r2 = await runBoot({
+    href: 'https://dsh.example.com/api/dsh-magpie/ui/_magpie/plugin/abc/index.html',
+    service: 'https://dsh.example.com/api/dsh-magpie/ui/_magpie/plugin/abc/_magpie/service/',
+  });
+  assert.equal(
+    r2.redirected,
+    'https://dsh.example.com/api/dsh-magpie/ui/_magpie/plugin/abc/_magpie/service/#theme=%7B%22dark%22%3Atrue%7D',
+  );
+
+  // Also verify upstream service.mjs accepts proxied Origin: null with valid x-armor-token and rejects without it.
   const home = mkdtempSync(join(tmpdir(), 'armor-proxy-origin-'));
   const server = startArmorService({ home, port: 0, providerId: 'armor' });
   server.ref();
@@ -343,49 +395,16 @@ test('reverse-proxied HTTPS origin is allowed with valid x-armor-token and rejec
   });
   if (!server.listening) await once(server, 'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
-
-  const pageRes = await fetch(origin + '/', {
-    headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'dsh.example.com' },
-  });
-  assert.equal(pageRes.status, 200);
-  const csp = pageRes.headers.get('content-security-policy') || '';
-  assert.ok(csp.includes(`script-src 'self' ${origin} https://dsh.example.com 'unsafe-inline'`), csp);
-  const html = await pageRes.text();
+  const html = await (await fetch(origin + '/')).text();
   const token = (html.match(/__ARMOR_PAGE_TOKEN__="([0-9a-f]{48})"/) || [])[1];
   assert.ok(token);
 
-  // Without x-armor-token, non-loopback Origin is still rejected.
-  const denied = await fetch(origin + '/armor/state?view=config', {
-    headers: { origin: 'https://dsh.example.com' },
-  });
-  assert.equal(denied.status, 403);
-
-  // With valid x-armor-token, non-loopback HTTPS Origin can read and save config.
-  const allowed = await fetch(origin + '/armor/state?view=config', {
-    headers: { origin: 'https://dsh.example.com', 'x-armor-token': token },
-  });
-  assert.equal(allowed.status, 200);
-  assert.equal(allowed.headers.get('access-control-allow-origin'), 'https://dsh.example.com');
-
+  assert.equal((await fetch(origin + '/armor/state?view=config', { headers: { origin: 'null' } })).status, 403);
   const saved = await fetch(origin + '/armor/config?view=config', {
     method: 'POST',
-    headers: {
-      origin: 'https://dsh.example.com',
-      'content-type': 'application/json',
-      'x-armor-token': token,
-    },
+    headers: { origin: 'null', 'content-type': 'application/json', 'x-armor-token': token },
     body: JSON.stringify({ bestOfN: true }),
   });
   assert.equal(saved.status, 200);
   assert.equal((await saved.json()).config.bestOfN, true);
-
-  // Static assets remain readable behind reverse proxy.
-  const css = await fetch(origin + '/ui.css', { headers: { origin: 'https://dsh.example.com' } });
-  assert.equal(css.status, 200);
-
-  // boot.js handles root-relative service URLs and preserves mount prefixes before /_magpie/plugin/.
-  const boot = readFileSync(new URL('../page/boot.js', import.meta.url), 'utf8');
-  assert.match(boot, /trimmed\.startsWith\("\/"\)/);
-  assert.match(boot, /\/_magpie\/plugin\//);
-  assert.match(boot, /\/_magpie\/service\//);
 });

@@ -25,14 +25,22 @@
     const p0 = o && Number.isFinite(Number(o.servicePort ?? o.port)) && Number(o.servicePort ?? o.port) > 0 ? Number(o.servicePort ?? o.port) : 0;
     if (p0) port = p0;
   } catch {}
-  const base = (service || `http://127.0.0.1:${port}`).replace(/\/+$/, "");
-  const hash = theme ? "#theme=" + encodeURIComponent(JSON.stringify(theme)) : "";
+  const rawBase = service || `http://127.0.0.1:${port}`;
+  let displayBase = rawBase.replace(/\/+$/, "");
+  let targetUrl = displayBase + "/" + (theme ? "#theme=" + encodeURIComponent(JSON.stringify(theme)) : "");
+  try {
+    const target = new URL(rawBase);
+    target.pathname = target.pathname.replace(/\/+$/, "") + "/";
+    displayBase = (target.origin + target.pathname).replace(/\/+$/, "");
+    if (theme) target.hash = "theme=" + encodeURIComponent(JSON.stringify(theme));
+    targetUrl = target.href;
+  } catch {}
   try {
     const said = document.getElementById("said");
-    if (said) said.textContent = "正在连接 " + base + " …";
+    if (said) said.textContent = "正在连接 " + displayBase + " …";
   } catch {}
   let tries = 0;
-  const go = () => { try { location.replace(base + "/" + hash); } catch {} };
+  const go = () => { try { location.replace(targetUrl); } catch {} };
   go();
   // 宿主还没起好时，WebKit 会静默停在带路页；隔 1.5s 再跳，最多 20 次。
   const timer = setInterval(() => {
