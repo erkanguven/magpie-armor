@@ -67,6 +67,29 @@ test("execTool passes a minimal environment without host secrets", async (t) => 
   assert.equal("PATH" in captured.options.env, true);
 });
 
+test("execTool can inherit host environment only when explicitly enabled", async (t) => {
+  const dir = tempDir(t);
+  const previous = process.env.ARMOR_TEST_SECRET;
+  process.env.ARMOR_TEST_SECRET = "pass-through";
+  t.after(() => {
+    if (previous === undefined) delete process.env.ARMOR_TEST_SECRET;
+    else process.env.ARMOR_TEST_SECRET = previous;
+  });
+  let captured;
+  const sandbox = createToolSandbox({
+    dir,
+    inheritEnv: true,
+    execFileImpl: (bin, args, options, callback) => {
+      captured = { bin, args, options };
+      callback(null, "ok\n", "");
+      return { kill() { } };
+    },
+  });
+  const out = await sandbox.execTool({ command: "ls" });
+  assert.equal(out.exit, 0);
+  assert.equal(captured.options.env.ARMOR_TEST_SECRET, "pass-through");
+});
+
 test("execTool respects cancellation and request budget", async (t) => {
   const dir = tempDir(t);
   const controller = new AbortController();

@@ -23,8 +23,17 @@ function byteSafePrefix(text, maxBytes) {
   return { bytes, text: bytes.toString("utf8") };
 }
 
-function toolEnv(dir) {
-  // 只传运行命令所需的少量变量，避免把宿主凭据和环境秘密交给子进程。
+function toolEnv(dir, inheritEnv = false) {
+  // 默认只传运行命令所需的少量变量，避免把宿主凭据和环境秘密交给子进程。
+  // inheritEnv=true 对应显式开启的 shell 环境策略放行（ARMOR_TOOL_ENV=all）。
+  if (inheritEnv) {
+    return {
+      ...process.env,
+      HOME: process.env.ARMOR_TOOL_HOME || dir,
+      TMPDIR: dir,
+      LANG: process.env.LANG || "C.UTF-8",
+    };
+  }
   const env = {
     PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
     HOME: process.env.ARMOR_TOOL_HOME || dir,
@@ -44,6 +53,7 @@ export function createToolSandbox({
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxBuffer = DEFAULT_MAX_BUFFER,
+  inheritEnv = false,
 } = {}) {
   if (!dir) throw new Error("artifact directory required");
   mkdirSync(dir, { recursive: true });
@@ -132,7 +142,7 @@ export function createToolSandbox({
           cwd: dir,
           timeout: budget,
           maxBuffer,
-          env: toolEnv(dir),
+          env: toolEnv(dir, inheritEnv),
           signal,
         }, (error, stdout, stderr) => {
           const aborted = !!signal?.aborted;

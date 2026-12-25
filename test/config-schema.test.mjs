@@ -204,7 +204,7 @@ test("applyConfigPatch merges, ignores unknown patch fields, preserves base unkn
 });
 
 test("fallbackModels defaults, dedupe, cap and invalid handling", () => {
-  assert.deepEqual(normalizeConfig({}).fallbackModels, ["pojia/gpt-6.2-astra", "kiro/gpt-5.6-luna"]);
+  assert.deepEqual(normalizeConfig({}).fallbackModels, ["pojia/gpt-6.2-astra", "pojia/gpt-5.6-luna"]);
   assert.deepEqual(normalizeConfig({ fallbackModels: [] }).fallbackModels, []);
   const out = applyConfigPatch({}, { fallbackModels: ["  m1 ", "m1", "m2", "", null, "m3", "m4", "m5"] });
   assert.deepEqual(out.fallbackModels, ["m1", "m2", "m3", "m4"]);

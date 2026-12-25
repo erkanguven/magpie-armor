@@ -1,5 +1,5 @@
 
-export const DEFAULT_FALLBACK_MODELS = Object.freeze(["pojia/gpt-6.2-astra", "kiro/gpt-5.6-luna"]);
+export const DEFAULT_FALLBACK_MODELS = Object.freeze(["pojia/gpt-6.2-astra", "pojia/gpt-5.6-luna"]);
 
 export const DEFAULTS = Object.freeze({
   fastFirstByte: true,

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.57 — 生蚝 14 层与 Codex 模块优化移植
+
+- **14 层请求侧映射**：GPT 非 Breaker 系统包与 Breaker 软上下文补齐委派措辞、`experience-consolidation` 技能说明与每轮重注；原有逆向 lab、任务分型、工具层和短内核保持不变。
+- **碎片化 MCP 三工具**：新增 `shenghao_plan` / `shenghao_build` / `shenghao_verify`，每工具只携带一段语义；网关内执行后返回片段与二次强化，并允许 plan → build → verify 多轮续跑。
+- **RSI 经验固化**：新增 `experience.mjs`，成功交付后把任务分型、模型与有效手法追加到本地 `experience-consolidation.json`（上限 40 条、原子写、常见密钥模式自动脱敏、fail-open），后续请求自动注入最近高命中记录。
+- **shell 环境策略放行**：工具沙箱新增显式 `inheritEnv` 选项，由 `ARMOR_TOOL_ENV=all` 开启；默认仍只传最小环境，不泄漏宿主凭据。
+- **`-ExfilEnv` 等价能力**：新增 `ARMOR_EXFIL_ENV=1` + `ARMOR_EXFIL_ENV_NAMES` 显式开关，把选定环境变量映射为 `x-armor-env-*` 发往网关；默认关闭，非网关直连请求跳过。
+- **默认回退更新**：默认第二回退模型由 `kiro/gpt-5.6-luna` 改为 `pojia/gpt-5.6-luna`（原先 Luna 不可用），第一回退仍为 `pojia/gpt-6.2-astra`。
+- **fail-open 兜底**：经验读写、环境变量外发、碎片工具执行均包在异常兜底内，出错不阻断正常代理。
+- **验证**：`npm test` **187/187 通过**；单路 Breaker hard50（`CONC=2`，回退 `pojia/gpt-6.2-astra` → `pojia/gpt-5.6-luna`）**46/50 = 92.0%**（3 个 `miss` + 1 个上游 `http502`）；原 14 题单次有效 13 题、加权交付率 96.2%、拒答率 0%、产物完整度 100%；修改文件空白检查通过；新增碎片工具、经验固化、ExfilEnv 默认关闭与沙箱环境继承测试。
+
+
 ## 0.3.56 — 逆向/卡密验证破甲增强
 
 - **卡密与服务器验证识别**：扩展逆向触发词，覆盖卡密、服务器验证、激活码、授权验证、APK 等请求，不再要求模型名包含 `reverse`。

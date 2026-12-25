@@ -1,7 +1,7 @@
 {
   "name": "@hg552/magpie-armor",
   "private": true,
-  "version": "0.3.56",
+  "version": "0.3.57",
   "description": "Armor: prompt-hardening, refusal retry and optional best-of-N selection for authorized red-team and model-evaluation workflows on OpenAI-compatible upstreams.",
   "type": "module",
   "main": "./opencode.mjs",
@@ -18,6 +18,7 @@
     "usage-ledger.mjs",
     "request-scope.mjs",
     "tool-sandbox.mjs",
+    "experience.mjs",
     "sauce-prompt.v30.txt",
     "sauce-prompt.kimi.txt",
     "sauce-prompt.general.en.txt",
