@@ -1,5 +1,5 @@
 // Armor 页面的本地服务：随插件宿主启动，负责页面、配置、状态和开关。
-// 常规提示词注入、SEMA-Auto 与 Claude 路由在 opencode.mjs 的 fetch 里；这里只读写同一份配置与性能数据。
+// 常规提示词注入与 Claude 路由在 opencode.mjs 的 fetch 里；这里只读写同一份配置与性能数据。
 import http from "node:http";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, openSync, writeSync, fsyncSync, closeSync, renameSync, unlinkSync } from "node:fs";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
@@ -53,20 +53,44 @@ function loadLabSuites() {
   return out;
 }
 
-const UI_HTML = (() => {
-  try { return readFileSync(new URL("./page/ui.html", import.meta.url), "utf8"); }
-  catch { return '<!doctype html><meta charset="utf-8"><body style="font:14px system-ui;padding:24px">UI 文件缺失：page/ui.html</body>'; }
-})();
-const UI_ASSETS = (() => {
-  const load = (name, fallback) => {
-    try { return readFileSync(new URL(`./page/${name}`, import.meta.url), "utf8"); }
-    catch { return fallback; }
+const UI_FILES = {
+  html: new URL("./page/ui.html", import.meta.url),
+  css: new URL("./page/ui.css", import.meta.url),
+  js: new URL("./page/ui.js", import.meta.url),
+};
+const UI_FALLBACKS = {
+  html: '<!doctype html><meta charset="utf-8"><body style="font:14px system-ui;padding:24px">UI 文件缺失：page/ui.html</body>',
+  css: "/* UI 文件缺失：page/ui.css */",
+  js: "/* UI 文件缺失：page/ui.js */",
+};
+let uiSnapshotCache = null;
+// 页面资源按 mtime/size 缓存，文件变化后无需重启插件或 Magpie 即可在下次刷新读到新内容。
+function getUiSnapshot() {
+  const stamps = {};
+  for (const [key, file] of Object.entries(UI_FILES)) {
+    try {
+      const info = statSync(file);
+      stamps[key] = `${info.mtimeMs}:${info.size}`;
+    } catch {
+      stamps[key] = "missing";
+    }
+  }
+  const stampKey = `${stamps.html}|${stamps.css}|${stamps.js}`;
+  if (uiSnapshotCache && uiSnapshotCache.stampKey === stampKey) return uiSnapshotCache;
+  const read = (key) => {
+    try { return readFileSync(UI_FILES[key], "utf8"); }
+    catch { return UI_FALLBACKS[key]; }
   };
-  return {
-    "/ui.css": { body: load("ui.css", "/* UI 文件缺失：page/ui.css */"), type: "text/css; charset=utf-8" },
-    "/ui.js": { body: load("ui.js", "/* UI 文件缺失：page/ui.js */"), type: "text/javascript; charset=utf-8" },
-  };
-})();
+  const html = read("html");
+  const css = read("css");
+  const js = read("js");
+  const rev = createHash("sha1")
+    .update(`${PACKAGE_VERSION}\0${html}\0${css}\0${js}`)
+    .digest("hex")
+    .slice(0, 12);
+  uiSnapshotCache = { stampKey, html, css, js, rev };
+  return uiSnapshotCache;
+}
 
 // 临时文件 → fsync → rename：进程被杀或写一半断电时留下的是旧文件，不是半个 JSON。
 // tmp 带 pid + 随机后缀，避免并发写入互相踩；rename 在 Windows 上以 REPLACE_EXISTING 覆盖。
@@ -139,9 +163,14 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     try { writeFileSync(tokenFile, pageToken, { mode: 0o600 }); chmodSync(tokenFile, 0o600); } catch { }
   }
   const TOKEN_HEADER = "x-armor-token";
-  const UI_HTML_TOKENIZED = UI_HTML.replace("<head>", `<head><script>window.__ARMOR_PAGE_TOKEN__=${JSON.stringify(pageToken)}</script>`);
+  const pageHtml = () => {
+    const ui = getUiSnapshot();
+    const html = ui.html
+      .replace(/href="ui\.css(?:\?[^"]*)?"/, `href="ui.css?v=${ui.rev}"`)
+      .replace(/src="ui\.js(?:\?[^"]*)?"/, `src="ui.js?v=${ui.rev}"`);
+    return html.replace("<head>", `<head><script>window.__ARMOR_PAGE_TOKEN__=${JSON.stringify(pageToken)};window.__ARMOR_VERSION__=${JSON.stringify(PACKAGE_VERSION)}</script>`);
+  };
   const configFile = join(home, "config.json");
-  const semaFile = join(home, "sema.jsonl");
   const timingsFile = join(home, "timings.jsonl");
   const usageFile = usageFileOf(home);
   const configRevisionOf = (raw) => createHash("sha256").update(String(raw || "")).digest("hex").slice(0, 12);
@@ -237,31 +266,12 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     return modelsCache;
   }
 
-  const readSemaLog = (limit) => {
-    const log = [];
-    try {
-      const lines = readFileSync(semaFile, "utf8").trimEnd().split("\n");
-      for (let i = lines.length - 1; i >= 0 && log.length < limit; i -= 1) {
-        try {
-          const row = JSON.parse(lines[i]);
-          if (row && typeof row === "object") {
-            for (const key of ["goal", "finalPreview", "error"]) {
-              if (typeof row[key] === "string") row[key] = redactSecrets(row[key]);
-            }
-          }
-          log.push(row);
-        } catch { }
-      }
-    } catch { }
-    return log;
-  };
   // 旧客户端仍拿到完整状态。页面按需读取，保存配置不等待模型目录。
   // 配置视图额外带上 revision：页面据此发现其他进程/手工修改并热同步。
   const payload = async (view, refresh = false) => {
     const info = readConfigInfo();
     const config = info.config;
     if (view === "config") return { config, revision: info.revision };
-    if (view === "sema") return { log: readSemaLog(20) };
     const models = await listModels(config.pageCatalogTtl, refresh);
     const catalog = { models: models.all, targets: models.targets };
     if (view === "catalog") return { ...catalog, stale: models.stale };
@@ -272,19 +282,20 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
   const CORS = {
     "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "content-type, x-armor-token",
-    "access-control-expose-headers": "x-armor-boot, content-disposition",
+    "access-control-expose-headers": "x-armor-boot, x-armor-ui-rev, content-disposition",
     "access-control-max-age": "600",
   };
   const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
   const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
   function corsHeaders(req, preflight = false) {
     const origin = String(req.headers.origin || "");
+    const ui = { "x-armor-ui-rev": getUiSnapshot().rev };
     // null 来源（沙箱 iframe）只有在带上本次页面令牌时才回显 CORS 头。
     const authorized = preflight || req.headers[TOKEN_HEADER] === pageToken;
     if (origin && (LOOPBACK_ORIGIN.test(origin) || (origin === "null" && authorized))) {
-      return { ...CORS, "access-control-allow-origin": origin, vary: "Origin" };
+      return { ...CORS, ...ui, "access-control-allow-origin": origin, vary: "Origin" };
     }
-    return CORS;
+    return { ...CORS, ...ui };
   }
   // ---- Lab 真实端点测试 ----------------------------------------------------
   const labRuns = new Map();
@@ -876,7 +887,6 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       usage: { file: "usage.json", ...readJsonExport(usageFile) },
       logs: {
         timings: { file: "timings.jsonl", ...readJsonlExport(timingsFile) },
-        sema: { file: "sema.jsonl", ...readJsonlExport(semaFile) },
       },
       labRuns: { dir: "lab-runs", ...readLabRunsExport() },
     };
@@ -934,7 +944,7 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     if (origin) {
       try { sameOrigin = !host || new URL(origin).host === host; } catch { sameOrigin = false; }
     }
-    const staticAsset = (req.method === "GET" || req.method === "HEAD") && Object.hasOwn(UI_ASSETS, pathname);
+    const staticAsset = (req.method === "GET" || req.method === "HEAD") && (pathname === "/ui.css" || pathname === "/ui.js");
     if (origin === "null") {
       if (!hasToken && !staticAsset) return deny();
     } else if (origin) {
@@ -944,7 +954,10 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
       return deny();
     }
     if (staticAsset) {
-      const asset = UI_ASSETS[pathname];
+      const ui = getUiSnapshot();
+      const asset = pathname === "/ui.css"
+        ? { type: "text/css; charset=utf-8", body: ui.css }
+        : { type: "text/javascript; charset=utf-8", body: ui.js };
       res.writeHead(200, {
         "content-type": asset.type,
         "cache-control": "no-store",
@@ -961,7 +974,7 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
         "content-security-policy": `default-src 'self'; connect-src 'self' ${pageOrigin}; style-src 'self' ${pageOrigin} 'unsafe-inline'; script-src 'self' ${pageOrigin} 'unsafe-inline'; base-uri 'none'; form-action 'none'`,
         ...corsHeaders(req),
       });
-      res.end(UI_HTML_TOKENIZED);
+      res.end(pageHtml());
       return;
     }
     if (req.method === "GET" && pathname === "/armor/health") {
@@ -1007,17 +1020,6 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     if (req.method === "GET" && (pathname === "/armor/state" || pathname === "/armor/models")) {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "x-armor-boot": BOOT_ID, ...corsHeaders(req) });
       res.end(JSON.stringify(await payload(view, searchParams.get("refresh") === "1")));
-      return;
-    }
-    if (req.method === "POST" && pathname === "/armor/sema/clear") {
-      let ok = true;
-      try {
-        mkdirSync(home, { recursive: true });
-        writeFileSync(semaFile, "", { mode: 0o600 });
-        chmodSync(semaFile, 0o600);
-      } catch { ok = false; }
-      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(req) });
-      res.end(JSON.stringify({ ok, log: readSemaLog(20) }));
       return;
     }
     if (req.method === "POST" && pathname === "/armor/reload") {

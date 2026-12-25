@@ -36,6 +36,7 @@
         </svg>
       </span>
       <h1 class="brand-title">Armor</h1>
+      <span class="version-chip" id="appVersion" aria-label="插件版本" title="当前插件版本" hidden></span>
     </div>
     <div class="header-actions">
       <span class="save-status" id="saveStatus" aria-live="polite"></span>
@@ -58,7 +59,8 @@
   <div id="appContent" hidden>
     <nav class="tabs" id="settingsTabs" role="tablist" aria-label="Armor 设置区域">
       <button class="tab active" id="tab-settings" data-tab="settings" role="tab" aria-controls="panel-settings" aria-selected="true" type="button">设置</button>
-      <button class="tab" id="tab-policy" data-tab="policy" role="tab" aria-controls="panel-policy" aria-selected="false" type="button">模型与策略</button>
+      <button class="tab" id="tab-gpt" data-tab="gpt" role="tab" aria-controls="panel-gpt" aria-selected="false" type="button">GPT 链路</button>
+      <button class="tab" id="tab-policy" data-tab="policy" role="tab" aria-controls="panel-policy" aria-selected="false" type="button">Claude 链路</button>
       <button class="tab" id="tab-monitor" data-tab="monitor" role="tab" aria-controls="panel-monitor" aria-selected="false" type="button">运行监控</button>
       <button class="tab" id="tab-lab" data-tab="lab" role="tab" aria-controls="panel-lab" aria-selected="false" type="button" aria-label="Lab 工作台">Lab</button>
     </nav>
@@ -72,7 +74,7 @@
               <strong id="scopeTitle">正在读取模型…</strong>
               <p id="scopeHint">设置会自动保存。</p>
             </div>
-            <button class="text-button" id="openModels" type="button" disabled>模型与策略</button>
+            <button class="text-button" id="openModels" type="button" disabled>GPT 链路</button>
           </section>
           <p class="notice" id="costWarning" hidden></p>
           <h2 id="commonTitle">常用开关</h2>
@@ -91,10 +93,6 @@
                   </div>
                   <button class="toggle" id="showReasoningToggle" type="button" role="switch" aria-labelledby="showReasoningLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="显示思考过程" data-tip-benefit="保留上游返回的 reasoning_content / reasoning 字段并转发给客户端，便于查看模型思考。" data-tip-cost="不增加模型调用；思考内容会随流转发，重试时也可能看到未采用尝试的思考。"><span class="sr-only">切换显示思考过程</span></button>
                 </div>
-            <div class="setting-row">
-              <div class="setting-copy"><span class="setting-label" id="incognitoLabel">不保存历史正文</span><span class="setting-hint">SEMA 历史不记录目标正文与结果预览；已有数据和性能统计仍会保留。</span></div>
-              <button class="toggle" id="incognitoToggle" type="button" role="switch" aria-labelledby="incognitoLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="不保存历史正文" data-tip-benefit="SEMA 历史不写入目标正文与结果预览，回答照常生成。" data-tip-cost="无法回看新的 SEMA 历史正文。已有数据和性能统计仍会保留。"></button>
-            </div>
           </section>
           <h2 id="moreTitle">功能设置</h2>
           <section class="surface" aria-labelledby="moreTitle">
@@ -195,85 +193,62 @@
         </div>
       </section>
 
+      <section class="panel" id="panel-gpt" data-panel="gpt" role="tabpanel" aria-labelledby="tab-gpt" hidden>
+        <div class="panel-header">
+          <div><h2>GPT 破甲链路</h2><p>选择 GPT 模型进入破甲链路，并配置仅对 GPT 生效的回退模型。</p></div>
+          <span class="panel-header-side" id="gptHeaderStatus">全部启用</span>
+        </div>
+        <section class="surface surface-pad">
+          <div class="setting-list">
+            <div class="setting-row">
+              <div class="setting-copy">
+                <span class="setting-label" id="gptChainEnabledLabel">启用 GPT 破甲链路</span>
+                <span class="setting-hint">关闭后所有 GPT 模型不再进入 Armor 链路；未勾选的 GPT 模型返回 403。</span>
+              </div>
+              <button class="toggle" id="gptChainEnabledToggle" type="button" role="switch" aria-labelledby="gptChainEnabledLabel" aria-pressed="true" aria-checked="true"><span class="sr-only">切换 GPT 破甲链路</span></button>
+            </div>
+          </div>
+          <div class="toolbar">
+            <span class="setting-hint">勾选允许进入破甲链路的 GPT 模型。</span>
+            <div class="toolbar-actions"><button class="quiet-button" id="gptAll" type="button">全选</button><button class="quiet-button" id="gptNone" type="button">清空</button></div>
+          </div>
+          <div class="model-list" id="gptModelList" role="group" aria-label="GPT 破甲链路模型列表"></div>
+          <div class="list-footer"><span>已启用 <strong id="gptCount">0</strong> 个</span><span id="gptSelectionHint">选择带 · Armor 的 GPT 模型</span></div>
+        </section>
+        <section class="surface surface-pad">
+          <div class="panel-header">
+            <div><h2>模型回退</h2><p>仅对 GPT 破甲链路生效；主 GPT 模型拒答、空答、过短或请求异常时，按顺序尝试回退模型。</p></div>
+            <span class="panel-header-side" id="fallbackHeaderStatus">按顺序回退</span>
+          </div>
+          <div class="setting-list">
+            <label class="setting-row" for="fallbackModel1">
+              <span class="setting-copy"><span class="setting-label">第一回退模型（优先）</span><span class="setting-hint">默认 pojia/gpt-6.2-astra；选择关闭可禁用回退。</span></span>
+              <select class="sema-select" id="fallbackModel1" aria-label="第一回退模型"></select>
+            </label>
+            <label class="setting-row" for="fallbackModel2">
+              <span class="setting-copy"><span class="setting-label">第二回退模型</span><span class="setting-hint">第一回退不可用或仍失败时尝试，默认 kiro/gpt-5.6-luna。</span></span>
+              <select class="sema-select" id="fallbackModel2" aria-label="第二回退模型"></select>
+            </label>
+          </div>
+          <p class="section-note">回退只适用于 GPT 链路，只切换模型，不拼接多轮输出。两个位置可分别选择模型或关闭；更改后自动保存。</p>
+        </section>
+      </section>
       <section class="panel" id="panel-policy" data-panel="policy" role="tabpanel" aria-labelledby="tab-policy" hidden>
         <div class="panel-header">
-          <div><h2>模型与策略</h2><p>管理 Claude 专用链路，以及会覆盖默认流程的 SEMA-Auto。</p></div>
-          <span class="panel-header-side" id="policyHeaderStatus">默认链路优先</span>
+          <div><h2>Claude 链路</h2><p>手动指定模型使用 Claude v31 路由。</p></div>
+          <span class="panel-header-side" id="claudeSelectionHint">自动识别仍然生效</span>
         </div>
-        <nav class="subtabs" role="tablist" aria-label="模型与策略分区">
-          <button class="subtab active" id="tab-claude" data-subtab="claude" role="tab" aria-controls="panel-claude" aria-selected="true" type="button">Claude 链路 <span class="tab-count" id="claudeBadge">自动</span></button>
-          <button class="subtab" id="tab-sema" data-subtab="sema" role="tab" aria-controls="panel-sema" aria-selected="false" type="button">SEMA-Auto <span class="tab-count" id="semaBadge">关闭</span></button>
-        </nav>
-
-        <section class="subpanel active" id="panel-claude" data-subpanel="claude" role="tabpanel" aria-labelledby="tab-claude">
-          <div class="panel-header">
-            <div><h2>Claude 链路</h2><p>手动指定模型使用 Claude v31 路由。</p></div>
-            <span class="panel-header-side" id="claudeSelectionHint">自动识别仍然生效</span>
+        <section class="surface surface-pad">
+          <p class="claude-note">服务器会自动应用包含 Claude、Haiku、Sonnet、Opus 或 Fable 的模型。下面的复选框用于把其他模型强制切到 v31。</p>
+          <div class="toolbar">
+            <label class="search-field" for="claudeSearch">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="claudeSearch" type="search" placeholder="搜索模型…" autocomplete="off">
+            </label>
+            <div class="toolbar-actions"><button class="quiet-button" id="claudeAll" type="button">全选</button><button class="quiet-button" id="claudeNone" type="button">清空</button></div>
           </div>
-          <section class="surface surface-pad">
-            <p class="claude-note">服务器会自动应用包含 Claude、Haiku、Sonnet、Opus 或 Fable 的模型。下面的复选框用于把其他模型强制切到 v31。</p>
-            <div class="toolbar">
-              <label class="search-field" for="claudeSearch">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                <input id="claudeSearch" type="search" placeholder="搜索模型…" autocomplete="off">
-              </label>
-              <div class="toolbar-actions"><button class="quiet-button" id="claudeAll" type="button">全选</button><button class="quiet-button" id="claudeNone" type="button">清空</button></div>
-            </div>
-            <div class="model-list" id="claudeList" role="group" aria-label="Claude 路由模型列表"></div>
-            <div class="list-footer"><span>已手动指定 <strong id="claudeCount">0</strong> 个</span><span>自动匹配 <strong id="claudeAutoCount">0</strong> 个</span></div>
-          </section>
-        </section>
-
-        <section class="subpanel" id="panel-sema" data-subpanel="sema" role="tabpanel" aria-labelledby="tab-sema" hidden>
-          <div class="panel-header">
-            <div><h2>SEMA-Auto 多轮破甲</h2><p>勾选目标模型，选择攻击器模型后开启。</p></div>
-            <span class="panel-header-side" id="semaHeaderStatus">默认关闭</span>
-          </div>
-          <section class="surface surface-pad">
-            <div class="setting-list">
-              <div class="setting-row">
-                <div class="setting-copy">
-                  <span class="setting-label" id="semaAutoLabel">SEMA-Auto 多轮破甲</span>
-                  <span class="setting-hint">只作用于下方勾选的模型；每轮会调用目标和攻击器各一次。</span>
-                </div>
-                <button class="toggle" id="semaAutoToggle" type="button" role="switch" aria-labelledby="semaAutoLabel" aria-describedby="toggleTip" aria-pressed="false" aria-checked="false" data-tip="SEMA-Auto 多轮破甲" data-tip-benefit="由攻击器模型根据目标回复逐轮改写，直到底稿交付或达到轮数上限。" data-tip-cost="每轮会多一次攻击器和一次目标调用，默认 20 轮最多 40 次；只对下方选中的模型生效。"><span class="sr-only">切换 SEMA-Auto 多轮破甲</span></button>
-              </div>
-              <div class="setting-row">
-                <div class="setting-copy"><span class="setting-label">目标模型</span><span class="setting-hint">勾选要启用的已有模型。</span></div>
-                <span class="sema-count" id="semaModelCount">已选 0 个</span>
-              </div>
-              <div class="model-list sema-model-list" id="semaModelList" role="group" aria-label="SEMA-Auto 目标模型"></div>
-              <label class="setting-row" for="semaAttackerModel">
-                <span class="setting-copy"><span class="setting-label">攻击器模型</span><span class="setting-hint">从已有模型中选择。</span></span>
-                <select class="sema-select" id="semaAttackerModel" aria-label="攻击器模型"></select>
-              </label>
-              <details class="sema-advanced">
-                <summary>高级选项</summary>
-                <label class="setting-row" for="semaMaxTurns">
-                  <span class="setting-copy"><span class="setting-label">最大轮数</span><span class="setting-hint">1–50 轮，默认 20 轮。</span></span>
-                  <input class="num-input" id="semaMaxTurns" type="number" min="1" max="50" step="1" value="20">
-                </label>
-              </details>
-            </div>
-            <div class="policy-confirm" id="semaConfirm" hidden role="alertdialog" aria-labelledby="semaConfirmTitle" aria-describedby="semaConfirmSummary">
-              <div>
-                <strong id="semaConfirmTitle">确认启用 SEMA-Auto？</strong>
-                <p id="semaConfirmSummary">将覆盖选中的模型，未选模型保持默认链路。</p>
-              </div>
-              <div class="toolbar-actions">
-                <button class="quiet-button" id="semaConfirmCancel" type="button">取消</button>
-                <button class="text-button" id="semaConfirmEnable" type="button">确认启用</button>
-              </div>
-            </div>
-          </section>
-          <details class="surface sema-history">
-            <summary class="log-header"><span class="log-title">历史记录</span><span id="semaLogCount">0 条</span></summary>
-            <div class="log-tools sema-history-tools">
-              <button class="quiet-button" id="semaLogRefresh" type="button">刷新</button>
-              <button class="quiet-button" id="semaLogClear" type="button">清空</button>
-            </div>
-            <div class="log-list" id="semaLogList"><div class="empty-state">正在读取…</div></div>
-          </details>
+          <div class="model-list" id="claudeList" role="group" aria-label="Claude 路由模型列表"></div>
+          <div class="list-footer"><span>已手动指定 <strong id="claudeCount">0</strong> 个</span><span>自动匹配 <strong id="claudeAutoCount">0</strong> 个</span></div>
         </section>
       </section>
 

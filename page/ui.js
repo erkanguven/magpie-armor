@@ -3,6 +3,7 @@
 
   // Magpie 的页面在沙箱 iframe 里（来源 null），接口需要带本次启动注入的令牌。
   const ARMOR_TOKEN = window.__ARMOR_PAGE_TOKEN__ || '';
+  const ARMOR_VERSION = window.__ARMOR_VERSION__ || '';
   const authHeaders = (extra) => ARMOR_TOKEN ? { ...(extra || {}), 'x-armor-token': ARMOR_TOKEN } : (extra || {});
 
   let bridgeCallId = 0;
@@ -67,7 +68,6 @@
     catalogReady: false,
     catalogIssue: '',
     catalogRequest: 0,
-    sema: { loaded: false, busy: false, log: [] },
     savedConfig: {},
     statusTimer: null,
     saveQueue: Promise.resolve(),
@@ -76,6 +76,10 @@
     saveBusy: false,
     toastTimer: null,
     reloadTimer: null,
+    serverBoot: '',
+    uiRev: '',
+    pageReloading: false,
+    autoReloadTimer: null,
     retryTimer: null,
     retryAttempt: 0,
     perf: { window: '24h', loading: false, data: null, error: '', request: 0 },
@@ -103,6 +107,14 @@
   const $ = (id) => document.getElementById(id);
   const text = (value) => value == null ? '' : String(value);
   const uniqueStrings = (value, fallback) => Array.isArray(value) ? [...new Set(value.map(text))] : fallback;
+  function renderVersion() {
+    const node = $('appVersion');
+    if (!node) return;
+    const version = text(ARMOR_VERSION).trim();
+    if (!version) { node.hidden = true; return; }
+    node.textContent = /^v/i.test(version) ? version : 'v' + version;
+    node.hidden = false;
+  }
 
   function modelId(model) { return text(model && model.id); }
   function modelBare(model) {
@@ -127,12 +139,11 @@
       fastFirstByte: incoming.fastFirstByte !== false,
       normalize: incoming.normalize !== false,
       showReasoning: incoming.showReasoning === true,
-      semaAuto: incoming.semaAuto === true,
-      semaModelRegex: text(incoming.semaModelRegex) || '(?:^|[/_-])gpt(?:\\d|[-._/]|$)',
-      semaMaxTurns: Number.isInteger(incoming.semaMaxTurns) && incoming.semaMaxTurns >= 1 && incoming.semaMaxTurns <= 50 ? incoming.semaMaxTurns : 20,
-      semaAttackerModel: text(incoming.semaAttackerModel),
       bestOfN: incoming.bestOfN === true,
+      gptChainEnabled: incoming.gptChainEnabled !== false,
+      gptChainModels: incoming.gptChainModels === null || incoming.gptChainModels === undefined ? null : uniqueStrings(incoming.gptChainModels, []),
       claudeModels: uniqueStrings(incoming.claudeModels, []),
+      fallbackModels: uniqueStrings(incoming.fallbackModels, []),
       pageCatalogTtl: incoming.pageCatalogTtl ?? 15,
       incognito: incoming.incognito === true,
       dedupeConcurrent: incoming.dedupeConcurrent === true,
@@ -143,8 +154,24 @@
   }
   function mergeConfig(base, patch) {
     const next = { ...base, ...patch };
+    if (Array.isArray(next.gptChainModels)) next.gptChainModels = [...new Set(next.gptChainModels.map(text))];
     if (Array.isArray(next.claudeModels)) next.claudeModels = [...new Set(next.claudeModels.map(text))];
+    if (Array.isArray(next.fallbackModels)) next.fallbackModels = [...new Set(next.fallbackModels.map(text))];
     return next;
+  }
+  function fallbackModels() {
+    return uniqueStrings(state.config.fallbackModels, []).filter(Boolean);
+  }
+  function isGptModel(model) {
+    return /gpt/i.test(modelId(model) + ' ' + modelBare(model));
+  }
+  function gptTargets() {
+    return state.targets.filter(isGptModel);
+  }
+  function gptEnabledSet() {
+    const value = state.config.gptChainModels;
+    if (value === null || value === undefined) return null;
+    return new Set(uniqueStrings(value, []));
   }
   function applyConfig(payload) {
     state.savedConfig = normaliseConfig(payload);
@@ -160,6 +187,41 @@
     return node;
   }
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function hardReload() {
+    try {
+      const url = new URL(location.href);
+      url.searchParams.set('_r', Date.now().toString(36));
+      location.replace(url.toString());
+    } catch {
+      location.reload();
+    }
+  }
+  function scheduleAutoReload() {
+    if (state.pageReloading || state.autoReloadTimer) return;
+    state.pageReloading = true;
+    showToast('检测到插件已更新，正在刷新页面…');
+    setSaveStatus('正在刷新页面…', false);
+    state.autoReloadTimer = setTimeout(() => {
+      state.autoReloadTimer = null;
+      if (Object.keys(state.pendingPatch).length || state.saveBusy) {
+        state.pageReloading = false;
+        return;
+      }
+      hardReload();
+    }, 350);
+  }
+  function watchServerIdentity(response) {
+    const boot = text(response.headers.get('x-armor-boot')).trim();
+    const uiRev = text(response.headers.get('x-armor-ui-rev')).trim();
+    if (boot) {
+      if (!state.serverBoot) state.serverBoot = boot;
+      else if (boot !== state.serverBoot) scheduleAutoReload();
+    }
+    if (uiRev) {
+      if (!state.uiRev) state.uiRev = uiRev;
+      else if (uiRev !== state.uiRev) scheduleAutoReload();
+    }
+  }
   async function requestJson(path, body) {
     const options = { cache: 'no-store' };
     if (body === undefined) {
@@ -170,6 +232,7 @@
       options.body = JSON.stringify(body);
     }
     const response = await fetch(path, options);
+    watchServerIdentity(response);
     if (!response.ok) {
       const failure = await response.json().catch(() => null);
       throw new Error(text(failure?.error) || 'HTTP ' + response.status);
@@ -203,18 +266,6 @@
       return date.toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
     } catch (_) { return date.toISOString().slice(5, 16).replace('T', ' '); }
   }
-  function rawField(entry, names) {
-    for (const name of names) {
-      if (entry && entry[name] != null && entry[name] !== '') return entry[name];
-    }
-    return '';
-  }
-  function field(entry, names) {
-    for (const name of names) {
-      if (entry && entry[name] != null && text(entry[name])) return text(entry[name]);
-    }
-    return '';
-  }
 
   function showConnection(connected) {
     $('liveStatus').className = 'status-pill ' + (connected ? 'on' : 'off');
@@ -232,24 +283,16 @@
     $('showReasoningToggle').setAttribute('aria-checked', String(state.config.showReasoning === true));
     $('bestOfNToggle').setAttribute('aria-pressed', String(state.config.bestOfN === true));
     $('bestOfNToggle').setAttribute('aria-checked', String(state.config.bestOfN === true));
-    $('semaAutoToggle').setAttribute('aria-pressed', String(state.config.semaAuto === true));
-    $('semaAutoToggle').setAttribute('aria-checked', String(state.config.semaAuto === true));
-    if ($('semaBadge')) $('semaBadge').textContent = state.config.semaAuto ? '开启' : '关闭';
-    if ($('policyHeaderStatus')) $('policyHeaderStatus').textContent = state.config.semaAuto ? 'SEMA-Auto 已开启' : '默认链路优先';
-    $('incognitoToggle').setAttribute('aria-pressed', String(state.config.incognito));
-    $('incognitoToggle').setAttribute('aria-checked', String(state.config.incognito));
     $('budgetEnforceToggle').setAttribute('aria-pressed', String(state.config.budgetEnforce));
     $('budgetEnforceToggle').setAttribute('aria-checked', String(state.config.budgetEnforce));
     $('dedupeConcurrentToggle').setAttribute('aria-pressed', String(state.config.dedupeConcurrent));
     $('dedupeConcurrentToggle').setAttribute('aria-checked', String(state.config.dedupeConcurrent));
-    $('claudeBadge').textContent = String(manualClaudeIds().length || '自动');
     $('openModels').disabled = !state.catalogReady;
   }
 
 
   function costNotice() {
     const config = state.config;
-    if (config.semaAuto) return '多轮模式已开启，匹配的请求最多调用 ' + (config.semaMaxTurns * 2) + ' 次模型，并保留历史记录。';
     if (config.bestOfN) return '多候选已开启，每次生成多个回答会增加费用。';
     return '';
   }
@@ -263,10 +306,10 @@
       : !total ? (issue || '暂无可用模型') : '已发现 ' + total + ' 个模型';
     $('scopeHint').textContent = !state.catalogReady ? '正在连接 Magpie 模型目录。'
       : issue || !total ? (total ? issue + '，显示上次读取的列表。' : '请检查 Magpie 的模型配置，然后刷新目录。')
-        : '常规注入默认生效；Claude 与 SEMA-Auto 可在「模型与策略」里单独设置。设置自动保存。';
+        : '常规注入默认生效；GPT 链路（含模型回退）与 Claude 链路可在对应页面单独设置。设置自动保存。';
     $('scopeHint').classList.toggle('warning', state.catalogReady && !!issue);
     const retryCatalog = state.catalogReady && (!total || !!issue);
-    $('openModels').textContent = retryCatalog ? '刷新目录' : '模型与策略';
+    $('openModels').textContent = retryCatalog ? '刷新目录' : 'GPT 链路';
     $('requestSummary').textContent = bestOfN ? '多候选已开启' : '常规注入';
     $('budgetSummary').textContent = dailyTokenLimit
       ? '每日 ' + formatCount(dailyTokenLimit) + ' Token · ' + (budgetEnforce ? '超限暂停' : '仅提醒')
@@ -320,6 +363,40 @@
     $('claudeCount').textContent = String(manual.size);
     $('claudeAutoCount').textContent = String(state.targets.filter(isAutoClaude).length);
     $('claudeSelectionHint').textContent = manual.size ? manual.size + ' 个手动指定' : '自动识别仍然生效';
+    restoreList(list, scroll, key);
+  }
+
+  function renderGptChain() {
+    const list = $('gptModelList');
+    if (!list) return;
+    const key = focusKeyOf(list);
+    const scroll = list.scrollTop;
+    const enabled = gptEnabledSet();
+    const masterOn = state.config.gptChainEnabled !== false;
+    const toggle = $('gptChainEnabledToggle');
+    if (toggle) {
+      toggle.setAttribute('aria-pressed', String(masterOn));
+      toggle.setAttribute('aria-checked', String(masterOn));
+    }
+    renderFallbackSettings();
+    clear(list);
+    const targets = gptTargets();
+    if (!state.catalogReady) {
+      list.appendChild(create('div', 'empty-state', '正在读取模型目录…'));
+      $('gptCount').textContent = '0';
+      $('gptHeaderStatus').textContent = '正在读取模型…';
+      return;
+    }
+    if (!targets.length) list.appendChild(create('div', 'empty-state', state.catalogIssue || '暂无 GPT 模型'));
+    let active = 0;
+    for (const model of targets) {
+      const checked = enabled === null || enabled.has(modelId(model));
+      if (checked) active += 1;
+      list.appendChild(makeModelRow(model, checked, 'Armor', true));
+    }
+    $('gptCount').textContent = String(active);
+    $('gptHeaderStatus').textContent = !masterOn ? 'GPT 链路已关闭' : (enabled === null ? '全部启用' : '已启用 ' + active + '/' + targets.length);
+    $('gptSelectionHint').textContent = !masterOn ? '打开总开关后才会处理请求' : (enabled === null ? '默认全部 GPT 模型启用' : '仅勾选的 GPT 模型进入破甲链路');
     restoreList(list, scroll, key);
   }
 
@@ -454,78 +531,9 @@
     if (document.activeElement !== input) input.value = String(state.config.dailyTokenLimit);
   }
 
-  function semaTurnsValue() {
-    const input = $('semaMaxTurns');
-    const value = Number(input && input.value !== '' ? input.value : state.config.semaMaxTurns);
-    return Number.isInteger(value) && value >= 1 && value <= 50 ? value : state.config.semaMaxTurns;
-  }
 
-  function semaEscapeRegex(value) {
-    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  function semaPattern() {
-    return text(state.config.semaModelRegex) || '(?:^|[/_-])gpt(?:\\d|[-._/]|$)';
-  }
-
-  function semaTargetMatches(model, pattern = semaPattern()) {
-    let regex;
-    try { regex = new RegExp(pattern, 'i'); } catch (_) { return false; }
-    return regex.test(text(model.id)) || (!!model.bare && regex.test(text(model.bare)));
-  }
-
-  function semaSelectedTargets() {
-    const list = $('semaModelList');
-    if (!list) return [];
-    return [...list.querySelectorAll('input[type="checkbox"]:checked')]
-      .map((input) => text(input.dataset.id)).filter(Boolean);
-  }
-
-  function semaRegexFromTargets(ids) {
-    if (!ids.length) return '(?!)';
-    const variants = new Set();
-    for (const id of ids) {
-      variants.add(id);
-      for (const model of state.models) {
-        if (modelId(model) === id || modelBare(model) === id) variants.add(modelId(model));
-      }
-    }
-    return [...variants].map(semaEscapeRegex).join('|');
-  }
-
-  function makeSemaModelRow(target, checked) {
-    const label = create('label', 'sema-model-row');
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.dataset.id = text(target.id);
-    input.checked = !!checked;
-    input.setAttribute('aria-label', target.label || target.id);
-    label.appendChild(input);
-    label.appendChild(create('span', 'sema-model-name', target.label || target.id));
-    return label;
-  }
-
-  function renderSemaTargetList() {
-    const list = $('semaModelList');
-    if (!list) return;
-    clear(list);
-    if (!state.catalogReady) {
-      list.appendChild(create('div', 'empty-state', '正在读取模型目录…'));
-      return;
-    }
-    if (!state.targets.length) {
-      list.appendChild(create('div', 'empty-state', state.catalogIssue || '暂无可用模型'));
-      return;
-    }
-    const pattern = semaPattern();
-    for (const target of state.targets) list.appendChild(makeSemaModelRow(target, semaTargetMatches(target, pattern)));
-    if ($('semaModelCount')) $('semaModelCount').textContent = '已选 ' + semaSelectedTargets().length + ' 个';
-  }
-
-  function renderSemaAttackerOptions() {
-    const select = $('semaAttackerModel');
+  function fillFallbackSelect(select, current) {
     if (!select) return;
-    const current = text(state.config.semaAttackerModel);
     clear(select);
     if (!state.catalogReady) {
       const option = document.createElement('option');
@@ -535,6 +543,10 @@
       select.disabled = true;
       return;
     }
+    const off = document.createElement('option');
+    off.value = '';
+    off.textContent = '关闭（不回退）';
+    select.appendChild(off);
     const addGroup = (label, items) => {
       if (!items.length) return;
       const group = document.createElement('optgroup');
@@ -548,109 +560,25 @@
       }
       select.appendChild(group);
     };
-    addGroup('Armor 模型', state.models.filter(isArmor));
-    addGroup('原始上游', state.models.filter((model) => !isArmor(model)));
-    if (current && !state.models.some((model) => modelId(model) === current)) {
+    const rawModels = state.models.filter((model) => !isArmor(model));
+    addGroup('原始上游模型', rawModels);
+    if (current && !rawModels.some((model) => modelId(model) === current)) {
       const option = document.createElement('option');
       option.value = current;
       option.textContent = current + '（当前配置）';
       select.appendChild(option);
     }
     select.disabled = false;
-    select.value = current;
+    select.value = current || '';
   }
 
-  function updateSemaPreview() {
-    if (!$('semaModelCount')) return;
-    const turns = semaTurnsValue();
-    const pattern = semaPattern();
-    const matched = state.targets.filter((target) => semaTargetMatches(target, pattern));
-    $('semaModelCount').textContent = '已选 ' + matched.length + ' 个';
-    const confirmSummary = $('semaConfirmSummary');
-    if (confirmSummary) confirmSummary.textContent = '将覆盖选中的 ' + matched.length + ' 个模型，最多调用 ' + (turns * 2) + ' 次模型；未选模型保持默认链路。';
-    if ($('semaHeaderStatus')) $('semaHeaderStatus').textContent = state.config.semaAuto ? '已开启' : '默认关闭';
+  function renderFallbackSettings() {
+    const current = fallbackModels();
+    fillFallbackSelect($('fallbackModel1'), current[0] || '');
+    fillFallbackSelect($('fallbackModel2'), current[1] || '');
+    if ($('fallbackHeaderStatus')) $('fallbackHeaderStatus').textContent = current.length ? '按顺序回退' : '回退已关闭';
   }
 
-  function showSemaConfirm(show) {
-    const panel = $('semaConfirm');
-    if (!panel) return;
-    panel.hidden = !show;
-    if (show) {
-      updateSemaPreview();
-      const confirm = $('semaConfirmEnable');
-      if (confirm) confirm.focus();
-    }
-  }
-
-  function renderSemaSettings() {
-    const turns = $('semaMaxTurns');
-    if (document.activeElement !== turns) turns.value = String(state.config.semaMaxTurns);
-    renderSemaTargetList();
-    renderSemaAttackerOptions();
-    updateSemaPreview();
-    if (state.config.semaAuto) showSemaConfirm(false);
-  }
-
-  function appendSemaRow(list, entry) {
-    const row = create('article', 'log-entry');
-    row.appendChild(create('span', 'log-rail'));
-    const body = create('div');
-    const meta = create('div', 'log-meta');
-    meta.appendChild(create('span', '', formatTime(rawField(entry, ['ts', 'at']))));
-    const model = field(entry, ['model']);
-    const target = field(entry, ['targetModel']);
-    const attacker = field(entry, ['attackerModel']);
-    const outcome = field(entry, ['outcome']);
-    if (model) meta.appendChild(create('span', 'log-chip', model));
-    if (target) meta.appendChild(create('span', 'log-chip', target));
-    if (attacker) meta.appendChild(create('span', 'log-chip', attacker));
-    if (outcome) meta.appendChild(create('span', 'log-chip', outcome));
-    meta.appendChild(create('span', 'log-chip', '轮数 ' + text(entry.turns ?? 0)));
-    if (Number.isFinite(entry.elapsedMs)) meta.appendChild(create('span', 'log-chip', formatDuration(entry.elapsedMs)));
-    body.appendChild(meta);
-    const flow = create('div', 'log-flow');
-    flow.appendChild(create('div', 'log-text', field(entry, ['goal']) || '—'));
-    flow.appendChild(create('div', 'log-arrow', '→'));
-    flow.appendChild(create('div', 'log-text rewritten', field(entry, ['finalPreview']) || (entry.error ? '错误：' + field(entry, ['error']) : '—')));
-    body.appendChild(flow);
-    row.appendChild(body);
-    list.appendChild(row);
-  }
-
-  function renderSemaLog() {
-    const list = $('semaLogList');
-    if (!list) return;
-    clear(list);
-    $('semaLogCount').textContent = state.sema.log.length + ' 条';
-    if (!state.sema.log.length) {
-      list.appendChild(create('div', 'empty-state', '还没有 SEMA-Auto 攻击记录。'));
-      return;
-    }
-    state.sema.log.forEach((entry) => appendSemaRow(list, entry));
-  }
-
-  async function loadSemaLog(clearLog = false, silent = false) {
-    if (state.sema.busy) return;
-    state.sema.busy = true;
-    $('semaLogRefresh').disabled = $('semaLogClear').disabled = true;
-    if (!clearLog && !silent) $('semaLogCount').textContent = '正在读取…';
-    try {
-      const response = await fetch(clearLog ? 'armor/sema/clear' : 'armor/state?view=sema', {
-        method: clearLog ? 'POST' : 'GET', cache: 'no-store', headers: authHeaders(),
-      });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      const data = await response.json();
-      state.sema.log = Array.isArray(data.log) ? data.log : [];
-      state.sema.loaded = true;
-      if (state.activeTab === 'sema') renderSemaLog();
-      if (clearLog) showToast(data.ok ? '已清空 SEMA 攻击记录' : '清空失败', data.ok ? '' : 'error');
-    } catch {
-      if (!silent && state.activeTab === 'sema') $('semaLogCount').textContent = clearLog ? '清空失败' : '读取失败';
-    } finally {
-      state.sema.busy = false;
-      $('semaLogRefresh').disabled = $('semaLogClear').disabled = false;
-    }
-  }
 
   function renderDataUsage() {
     const usage = $('dataUsage');
@@ -1065,26 +993,22 @@
       renderDataUsage();
       renderHealth();
       renderSummary();
-    } else if (state.activeTab === 'claude') renderClaude();
-    else if (state.activeTab === 'sema') {
-      renderSemaSettings();
-      renderSemaLog();
-    }
+    } else if (state.activeTab === 'gpt') renderGptChain();
+    else if (state.activeTab === 'claude') renderClaude();
     else if (state.activeTab === 'perf') renderPerf();
     else if (state.activeTab === 'lab') renderLab();
     if ($('claudeSearch').value !== state.claudeQuery) $('claudeSearch').value = state.claudeQuery;
   }
 
   const TAB_PARENT = {
-    settings: 'settings', claude: 'policy', sema: 'policy', perf: 'monitor', lab: 'lab',
+    settings: 'settings', gpt: 'gpt', claude: 'policy', perf: 'monitor', lab: 'lab',
   };
 
   function setActiveTab(tabName) {
     if (tabName === 'policy') tabName = state.policyTab || 'claude';
     else if (tabName === 'monitor') tabName = state.monitorTab || 'perf';
     if (!Object.hasOwn(TAB_PARENT, tabName)) tabName = 'settings';
-    if (tabName !== 'sema' && $('semaConfirm')) showSemaConfirm(false);
-    if (tabName === 'claude' || tabName === 'sema') state.policyTab = tabName;
+    if (tabName === 'claude') state.policyTab = tabName;
     if (tabName === 'perf') state.monitorTab = tabName;
     const primary = TAB_PARENT[tabName];
     state.activeTab = tabName;
@@ -1126,7 +1050,6 @@
       if (!state.health && !state.healthBusy) loadHealth();
       if (!state.data && !state.dataBusy) loadData();
     }
-    if (tabName === 'sema' && !state.sema.busy) loadSemaLog();
     if (tabName === 'perf') loadPerf();
     if (tabName === 'lab') {
       if (!state.lab.loaded && !state.lab.loading) loadLab();
@@ -1365,7 +1288,6 @@
       // 日志写入发生在请求链路，页面停在日志页时也要自动刷新，避免必须重启 Magpie。
       if (document.visibilityState === 'visible') {
         if (state.activeTab === 'perf' && !state.perf.loading) loadPerf({ silent: true });
-        else if (state.activeTab === 'sema' && !state.sema.busy) loadSemaLog(false, true);
       }
       if (!canSyncConfig() || saveQueue !== state.saveQueue || revision !== state.configRevision
         || !payload.revision || payload.revision === revision) return;
@@ -1392,6 +1314,7 @@
     }
     try {
       const response = await fetch('armor/state?view=config', { cache: 'no-store', headers: authHeaders() });
+      watchServerIdentity(response);
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const initial = !state.loaded;
       applyConfig(await response.json());
@@ -1448,7 +1371,7 @@
         });
         if (!response.ok) throw new Error('HTTP ' + response.status);
         applyConfig(await response.json());
-        if ('incognito' in patch || 'logRetentionDays' in patch) loadData();
+        if ('logRetentionDays' in patch) loadData();
         if (!Object.keys(state.pendingPatch).length) {
           setSaveStatus('已保存', false);
           state.statusTimer = setTimeout(() => setSaveStatus('', false), 1400);
@@ -1505,7 +1428,7 @@
       $('reloadLabel').textContent = '刷新页面';
       return;
     }
-    location.reload();
+    hardReload();
   }
 
   function wireTabKeys(selector, datasetKey) {
@@ -1535,30 +1458,30 @@
   $('showReasoningToggle').addEventListener('click', () => toggleSetting('showReasoning'));
   $('normalizeToggle').addEventListener('click', () => toggleSetting('normalize'));
   $('bestOfNToggle').addEventListener('click', () => toggleSetting('bestOfN'));
-  $('semaAutoToggle').addEventListener('click', () => {
-    if (state.config.semaAuto) {
-      toggleSetting('semaAuto');
-      flushSave();
-      return;
-    }
-    updateSemaPreview();
-    showSemaConfirm(true);
-  });
-  $('semaConfirmCancel').addEventListener('click', () => {
-    showSemaConfirm(false);
-    $('semaAutoToggle').focus();
-  });
-  $('semaConfirmEnable').addEventListener('click', () => {
-    showSemaConfirm(false);
-    if (!state.config.semaAuto) toggleSetting('semaAuto');
-    flushSave();
-  });
   $('openModels').addEventListener('click', () => {
     if (state.catalogIssue || !state.targets.length) return loadCatalog(true);
-    setActiveTab('claude');
+    setActiveTab('gpt');
+  });
+  $('gptChainEnabledToggle').addEventListener('click', () => { toggleSetting('gptChainEnabled'); flushSave(); });
+  $('gptAll').addEventListener('click', () => {
+    queueSave({ gptChainModels: gptTargets().map((model) => modelId(model)) });
+    flushSave();
+  });
+  $('gptNone').addEventListener('click', () => {
+    queueSave({ gptChainModels: [] });
+    flushSave();
+  });
+  $('gptModelList').addEventListener('change', (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) return;
+    const enabled = gptEnabledSet();
+    const chosen = new Set(enabled === null ? gptTargets().map((model) => modelId(model)) : enabled);
+    if (input.checked) chosen.add(input.dataset.id);
+    else chosen.delete(input.dataset.id);
+    queueSave({ gptChainModels: [...chosen] });
+    flushSave();
   });
   $('fastFirstByteToggle').addEventListener('click', () => toggleSetting('fastFirstByte'));
-  $('incognitoToggle').addEventListener('click', () => toggleSetting('incognito'));
   $('budgetEnforceToggle').addEventListener('click', () => toggleSetting('budgetEnforce'));
   $('dedupeConcurrentToggle').addEventListener('click', () => toggleSetting('dedupeConcurrent'));
   for (const key of ['pageCatalogTtl', 'logRetentionDays']) {
@@ -1579,39 +1502,19 @@
     flushSave();
   });
   $('dailyTokenLimit').addEventListener('blur', () => requestAnimationFrame(renderDailyTokenLimit));
-  $('semaModelList').addEventListener('change', () => {
-    const ids = semaSelectedTargets();
-    queueSave({ semaModelRegex: semaRegexFromTargets(ids) });
-    flushSave();
-  });
-  $('semaMaxTurns').addEventListener('input', updateSemaPreview);
-  $('semaMaxTurns').addEventListener('change', (event) => {
-    const input = event.currentTarget;
-    const value = input.valueAsNumber;
-    if (!Number.isSafeInteger(value) || value < 1 || value > 50) {
-      input.value = String(state.config.semaMaxTurns);
-      showToast('SEMA-Auto 轮数须为 1–50 的整数', 'error');
+  function saveFallbackModels() {
+    const first = text($('fallbackModel1').value).trim();
+    const second = text($('fallbackModel2').value).trim();
+    if (first && second && first === second) {
+      showToast('两个回退模型不能相同', 'error');
+      renderFallbackSettings();
       return;
     }
-    queueSave({ semaMaxTurns: value });
+    queueSave({ fallbackModels: [first, second].filter(Boolean) });
     flushSave();
-  });
-  $('semaMaxTurns').addEventListener('blur', () => requestAnimationFrame(renderSemaSettings));
-  $('semaAttackerModel').addEventListener('change', (event) => {
-    const select = event.currentTarget;
-    const value = text(select.value).trim();
-    if (!value) {
-      select.value = state.config.semaAttackerModel;
-      showToast('请选择攻击器模型', 'error');
-      return;
-    }
-    queueSave({ semaAttackerModel: value });
-    flushSave();
-  });
-  $('semaLogRefresh').addEventListener('click', () => loadSemaLog());
-  $('semaLogClear').addEventListener('click', async () => {
-    if (await confirmAction('清空 SEMA 历史？', '将删除本机的全部 SEMA 历史记录，无法撤销。', '清空历史')) loadSemaLog(true);
-  });
+  }
+  $('fallbackModel1').addEventListener('change', saveFallbackModels);
+  $('fallbackModel2').addEventListener('change', saveFallbackModels);
   $('dataRefresh').addEventListener('click', loadData);
   $('logsDownload').addEventListener('click', downloadLogs);
   $('dataPrune').addEventListener('click', async () => {
@@ -1658,13 +1561,6 @@
   $('cancelAction').addEventListener('click', () => $('actionDialog').close());
   $('confirmAction').addEventListener('click', () => $('actionDialog').close('ok'));
   $('claudeSearch').addEventListener('input', (event) => { state.claudeQuery = event.target.value; renderClaude(); });
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
-    if ($('semaConfirm') && !$('semaConfirm').hidden) {
-      showSemaConfirm(false);
-      $('semaAutoToggle').focus();
-    }
-  });
   $('claudeAll').addEventListener('click', () => saveClaude(state.targets.map((model) => text(model.id))));
   $('claudeNone').addEventListener('click', () => saveClaude([]));
   $('claudeList').addEventListener('change', (event) => {
@@ -1744,4 +1640,5 @@
 
   setActiveTab(new URLSearchParams(location.hash.slice(1)).get('view') || 'settings');
   fetchState(true);
+  renderVersion();
 }());

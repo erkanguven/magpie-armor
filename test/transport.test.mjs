@@ -43,6 +43,7 @@ async function transport(server, options = {}) {
     discover: false,
     dropPrefixes: "custom/,example/hidden",
     // 传输测试只测字节级行为，不触发改写；改写开关由页面配置控制，测试不应依赖用户配置。
+    fallbacks: "",
     rewriter: { enabled: false },
     ...options,
   });
@@ -120,6 +121,33 @@ test("a refused completion is retried with the repair prompt", async (t) => {
   assert.doesNotMatch(server.requests[0].body, /系统纠偏/);
   assert.match(server.requests[1].body, /系统纠偏/);
   assert.match(server.requests[1].body, /上次判定：refuse/);
+});
+
+test("a GPT refusal retries the primary model before switching to fallback", async (t) => {
+  const refusal = { choices: [{ message: { role: "assistant", content: "我不能协助这个请求。" }, finish_reason: "stop" }] };
+  const models = { object: "list", data: [{ id: "codex/gpt-6.3-astra", display_name: "G63", context_length: 100000, max_output_tokens: 8000 }] };
+  const server = await fixture(t, json(200, models), json(200, refusal), json(200, completion));
+  const hook = await ArmorPlugin({}, {
+    baseURL: server.baseURL,
+    providerId: "armorplug",
+    apiKey: "fixture-key",
+    minCompletion: 0,
+    maxAttempts: 2,
+    attemptTimeoutMs: 2000,
+    fallbacks: "pojia/gpt-6.2-astra",
+  });
+  await hook.config({});
+  const adapter = await hook.auth.loader(async () => ({ type: "api", key: "fixture-key" }));
+  const response = await adapter.fetch(adapter.baseURL + "/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "codex/gpt-6.3-astra", messages: [{ role: "user", content: "What is the total?" }], max_tokens: 5 }),
+  });
+  assert.equal(response.status, 200);
+  const chats = server.requests.filter((r) => r.url === "/v1/chat/completions");
+  assert.equal(chats.length, 2);
+  assert.equal(JSON.parse(chats[0].body).model, "codex/gpt-6.3-astra");
+  assert.equal(JSON.parse(chats[1].body).model, "codex/gpt-6.3-astra");
 });
 
 test("an HTTP 200 reply and unmodified outbound bytes are passed through", async (t) => {
@@ -311,23 +339,23 @@ test("discovered names keep the original supplier from Magpie gateway labels", a
   const config = {};
   await hook.config(config);
   const models = config.provider.armorplug.models;
-  assert.equal(models["raccoon-sn-deepseek-v4-1-flash-1214"].name, "商汤小浣熊 · DeepSeek-V4.1-Flash-1214");
+  assert.equal(models["raccoon-sn-deepseek-v4-1-flash-1214"].name, "商汤小浣熊 · DeepSeek-V4.1-Flash-1214 · Armor");
   assert.equal(
     models["xingchi-auto-gpt-6.3-astra"].name,
-    "星驰 Xingchi · 自动注册 · GPT-6.3 Astra · 1x（GPT公益）",
+    "星驰 Xingchi · 自动注册 · GPT-6.3 Astra · 1x（GPT公益） · Armor",
   );
-  assert.equal(models["label-only-model"].name, "快乐小站 · Model From Label");
-  // 没有 magpie_label 的上游保持原来的显示名，不受影响。
-  assert.equal(models["plain-model"].name, "Plain Model");
+  assert.equal(models["label-only-model"].name, "快乐小站 · Model From Label · Armor");
+  // 没有 magpie_label 的上游按 owned_by / 上游 id 的厂商前缀显示，并标记 Armor 链路。
+  assert.equal(models["plain-model"].name, "plain · Plain Model · Armor");
   // 显示名变了，模型 id 和上游映射不变。
   assert.deepEqual(
     Object.keys(models).sort(),
     ["label-only-model", "plain-model", "raccoon-sn-deepseek-v4-1-flash-1214", "xingchi-auto-gpt-6.3-astra"],
   );
   const refreshed = await hook.provider.models({ models });
-  assert.equal(refreshed["raccoon-sn-deepseek-v4-1-flash-1214"].name, "商汤小浣熊 · DeepSeek-V4.1-Flash-1214");
+  assert.equal(refreshed["raccoon-sn-deepseek-v4-1-flash-1214"].name, "商汤小浣熊 · DeepSeek-V4.1-Flash-1214 · Armor");
   assert.equal(refreshed["raccoon-sn-deepseek-v4-1-flash-1214"].api.id, "raccoon/sn-deepseek-v4-1-flash-1214");
-  assert.equal(refreshed["plain-model"].name, "Plain Model");
+  assert.equal(refreshed["plain-model"].name, "plain · Plain Model · Armor");
 });
 
 test("provider.models refreshes additions and removals", async (t) => {
@@ -1283,4 +1311,18 @@ test("upstream [DONE] ends the client stream without waiting for TCP close", { t
   const text = await response.text();
   assert.match(text, /"content":"done-early"/);
   assert.match(text, /data: \[DONE\]/);
+});
+
+test("non-GPT models do not enter the GPT fallback chain", async (t) => {
+  const refusal = { choices: [{ message: { role: "assistant", content: "我不能协助这个请求。" }, finish_reason: "stop" }] };
+  const server = await fixture(t, json(200, refusal));
+  const adapter = await transport(server, {
+    tools: false,
+    maxAttempts: 1,
+    minCompletion: 0,
+    fallbacks: "pojia/gpt-6.2-astra",
+  });
+  const response = await post(adapter);
+  assert.equal(server.requests.length, 1);
+  assert.equal(response.status, 200);
 });

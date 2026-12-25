@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
+process.env.ARMOR_FALLBACK ??= "";
 
 export async function fixture(t, ...replies) {
   const requests = [];

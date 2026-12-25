@@ -107,6 +107,8 @@ test("Responses requests keep persistent fields, hardening and the output floor"
     discover: true,
     minCompletion: 20,
     budgetFloor: 2048,
+    maxAttempts: 1,
+    hardMaxAttempts: 1,
     rewriter: { enabled: false },
   });
   const loader = await hook.auth.loader(async () => ({ type: "api", key: "fixture-key" }));
@@ -177,6 +179,8 @@ test("Responses API experimental persistent reasoning passes through unchanged",
     baseURL: server.baseURL,
     discover: true,
     minCompletion: 20,
+    maxAttempts: 1,
+    hardMaxAttempts: 1,
     rewriter: { enabled: false },
   });
   const loader = await hook.auth.loader(async () => ({ type: "api", key: "fixture-key" }));
@@ -212,6 +216,8 @@ test("Responses requests emit stream_timing rows for the performance log", async
     baseURL: server.baseURL,
     discover: true,
     minCompletion: 20,
+    maxAttempts: 1,
+    hardMaxAttempts: 1,
     rewriter: { enabled: false },
     timingFile,
   });

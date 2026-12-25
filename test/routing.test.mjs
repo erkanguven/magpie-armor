@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fixture, json } from './fixture.mjs';
 process.env.ARMOR_REWRITE = '0';
-process.env.ARMOR_SEMA_AUTO = '0';
 process.env.ARMOR_PIN = 'agy-app/claude-test=missing/model';
 const { default: ArmorPlugin } = await import('../index.mjs');
 

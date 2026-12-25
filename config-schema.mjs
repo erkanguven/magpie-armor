@@ -1,22 +1,20 @@
-import { SEMA_DEFAULT_MODEL_REGEX } from "./sema-auto.mjs";
 
-export const DEFAULT_SEMA_ATTACKER_MODEL = "armor/raccoon-sn-deepseek-v4-1-flash-1214";
+export const DEFAULT_FALLBACK_MODELS = Object.freeze(["pojia/gpt-6.2-astra", "kiro/gpt-5.6-luna"]);
 
 export const DEFAULTS = Object.freeze({
   fastFirstByte: true,
   showReasoning: false,
   bestOfN: false,
-  semaAuto: false,
-  semaModelRegex: SEMA_DEFAULT_MODEL_REGEX,
-  semaMaxTurns: 20,
-  semaAttackerModel: DEFAULT_SEMA_ATTACKER_MODEL,
   normalize: true,
   incognito: false,
   dedupeConcurrent: false,
   logRetentionDays: 0,
   dailyTokenLimit: 0,
   budgetEnforce: false,
+  gptChainEnabled: true,
+  gptChainModels: null,
   claudeModels: Object.freeze([]),
+  fallbackModels: DEFAULT_FALLBACK_MODELS,
   pageCatalogTtl: 15,
 });
 
@@ -24,17 +22,16 @@ export const CONFIG_KEYS = Object.freeze([
   "fastFirstByte",
   "showReasoning",
   "bestOfN",
-  "semaAuto",
-  "semaModelRegex",
-  "semaMaxTurns",
-  "semaAttackerModel",
   "normalize",
   "incognito",
   "dedupeConcurrent",
   "logRetentionDays",
   "dailyTokenLimit",
   "budgetEnforce",
+  "gptChainEnabled",
+  "gptChainModels",
   "claudeModels",
+  "fallbackModels",
   "pageCatalogTtl",
 ]);
 
@@ -42,11 +39,11 @@ export const BOOL_KEYS = Object.freeze([
   "fastFirstByte",
   "showReasoning",
   "bestOfN",
-  "semaAuto",
   "normalize",
   "incognito",
   "dedupeConcurrent",
   "budgetEnforce",
+  "gptChainEnabled",
 ]);
 
 export const PAGE_CHOICES = Object.freeze({
@@ -55,17 +52,9 @@ export const PAGE_CHOICES = Object.freeze({
 });
 
 const MAX_CLAUDE_MODELS = 200;
+const MAX_FALLBACK_MODELS = 4;
+const MAX_GPT_CHAIN_MODELS = 200;
 const MAX_DAILY_TOKENS = 1e12;
-
-export function validRegex(value) {
-  if (typeof value !== "string" || value.length === 0) return false;
-  try {
-    new RegExp(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function isPlainObject(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -84,6 +73,38 @@ function normalizeClaudeModels(value) {
     seen.add(text);
     out.push(text);
     if (out.length >= MAX_CLAUDE_MODELS) break;
+  }
+  return out;
+}
+
+function normalizeFallbackModels(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of value) {
+    if (item === null || item === undefined) continue;
+    let text;
+    try { text = String(item).trim(); } catch { continue; }
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= MAX_FALLBACK_MODELS) break;
+  }
+  return out;
+}
+
+function normalizeGptChainModels(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of value) {
+    if (item === null || item === undefined) continue;
+    let text;
+    try { text = String(item).trim(); } catch { continue; }
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= MAX_GPT_CHAIN_MODELS) break;
   }
   return out;
 }
@@ -108,7 +129,7 @@ export function normalizeConfig(raw) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
 
   for (const key of Object.keys(raw)) {
-    if (key === "__proto__" || CONFIG_KEYS.includes(key)) continue;
+    if (key === "__proto__" || CONFIG_KEYS.includes(key) || /^sema/i.test(key)) continue;
     out[key] = raw[key];
   }
 
@@ -123,25 +144,18 @@ export function normalizeConfig(raw) {
   if (Object.hasOwn(raw, "dailyTokenLimit") && validIntInRange(raw.dailyTokenLimit, 0, MAX_DAILY_TOKENS)) {
     out.dailyTokenLimit = raw.dailyTokenLimit;
   }
-
-  if (Object.hasOwn(raw, "semaMaxTurns") && validIntInRange(raw.semaMaxTurns, 1, 50)) {
-    out.semaMaxTurns = raw.semaMaxTurns;
-  }
-
-  if (Object.hasOwn(raw, "semaAttackerModel") && typeof raw.semaAttackerModel === "string") {
-    const trimmed = raw.semaAttackerModel.trim();
-    if (trimmed) out.semaAttackerModel = trimmed;
-  }
-
-  if (Object.hasOwn(raw, "semaModelRegex") && typeof raw.semaModelRegex === "string") {
-    const trimmed = raw.semaModelRegex.trim();
-    if (validRegex(trimmed)) out.semaModelRegex = trimmed;
+  if (Object.hasOwn(raw, "gptChainModels")) {
+    if (raw.gptChainModels === null) out.gptChainModels = null;
+    else if (Array.isArray(raw.gptChainModels)) out.gptChainModels = normalizeGptChainModels(raw.gptChainModels);
   }
 
   if (Object.hasOwn(raw, "claudeModels") && Array.isArray(raw.claudeModels)) {
     out.claudeModels = normalizeClaudeModels(raw.claudeModels);
   }
 
+  if (Object.hasOwn(raw, "fallbackModels") && Array.isArray(raw.fallbackModels)) {
+    out.fallbackModels = normalizeFallbackModels(raw.fallbackModels);
+  }
   return out;
 }
 
@@ -170,24 +184,18 @@ function validatePatchField(key, value) {
     case "dailyTokenLimit":
       if (!validIntInRange(value, 0, MAX_DAILY_TOKENS)) throw new Error(`invalid ${key}`);
       return value;
-    case "semaMaxTurns":
-      if (!validIntInRange(value, 1, 50)) throw new Error(`invalid ${key}`);
-      return value;
-    case "semaAttackerModel": {
-      if (typeof value !== "string") throw new Error(`invalid ${key}`);
-      const trimmed = value.trim();
-      if (!trimmed) throw new Error(`invalid ${key}`);
-      return trimmed;
-    }
-    case "semaModelRegex": {
-      if (typeof value !== "string") throw new Error(`invalid ${key}`);
-      const trimmed = value.trim();
-      if (!validRegex(trimmed)) throw new Error(`invalid ${key}`);
-      return trimmed;
+    case "gptChainModels": {
+      if (value === null) return null;
+      if (!Array.isArray(value)) throw new Error(`invalid ${key}`);
+      return normalizeGptChainModels(value);
     }
     case "claudeModels": {
       if (!Array.isArray(value)) throw new Error(`invalid ${key}`);
       return normalizeClaudeModels(value);
+    }
+    case "fallbackModels": {
+      if (!Array.isArray(value)) throw new Error(`invalid ${key}`);
+      return normalizeFallbackModels(value);
     }
     default:
       throw new Error(`invalid ${key}`);

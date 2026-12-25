@@ -157,6 +157,19 @@
   .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
   .brand .mark { color: var(--accent); }
   .brand-title { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.015em; }
+  .version-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+  }
 
 
   .header-actions {

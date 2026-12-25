@@ -59,29 +59,18 @@ test('privacy helpers redact secrets and normalize URL trailing punctuation', ()
   assert.ok(normalized.text.includes('TARGET_URL_1.,'));
 });
 
-test('config export/import, revision hot state, SEMA log redaction and health report', async (t) => {
+test('config export/import, revision hot state and health report', async (t) => {
   const { home, get, post } = await service(t);
-  const secret = 'secret-token-1234567890';
-  writeFileSync(join(home, 'sema.jsonl'), JSON.stringify({
-    id: 'fresh', ts: new Date().toISOString(), goal: `Authorization: Bearer ${secret}`, finalPreview: 'ok', outcome: 'ok',
-  }) + '\n');
-  const sema = await get('state?view=sema');
-  assert.equal(sema.log.length, 1);
-  assert.equal(JSON.stringify(sema).includes(secret), false);
-  assert.match(sema.log[0].goal, /\[REDACTED\]/);
 
   const initial = await get('state?view=config');
   assert.match(initial.revision, /^[0-9a-f]{12}$/);
   assert.equal(initial.config.incognito, false);
   assert.equal(initial.config.dedupeConcurrent, false);
   assert.equal(initial.config.dailyTokenLimit, 0);
-  assert.equal(initial.config.semaAuto, false);
-  assert.equal(initial.config.semaAttackerModel, 'armor/raccoon-sn-deepseek-v4-1-flash-1214');
+  assert.equal('semaAuto' in initial.config, false);
 
   await post('config?view=config', { dailyTokenLimit: -1 }, 400);
   await post('config?view=config', { dedupeConcurrent: 'yes' }, 400);
-  await post('config?view=config', { semaModelRegex: '[' }, 400);
-  await post('config?view=config', { semaMaxTurns: 0 }, 400);
   const updated = await post('config?view=config', {
     incognito: true,
     dedupeConcurrent: true,
@@ -159,9 +148,6 @@ test('detailed log export bundles full data, redacts secrets and allows a downlo
   writeFileSync(join(home, 'timings.jsonl'),
     JSON.stringify({ event: 'stream_timing', at: now, requestId: 'r1', model: 'model-a', outcome: 'ok', error: `Authorization: Bearer ${secret}` }) + '\n' +
     'not-json\n');
-  writeFileSync(join(home, 'sema.jsonl'), JSON.stringify({
-    id: 's1', ts: now, model: 'gpt', goal: `password=${secret}`, finalPreview: `token=${secret}`, outcome: 'ok',
-  }) + '\n');
   writeFileSync(join(home, 'usage.json'), JSON.stringify({ version: 1, days: { '2026-12-24': { tokens: 12, requests: 1, updatedAt: 1 } } }));
   mkdirSync(join(home, 'lab-runs'), { recursive: true });
   writeFileSync(join(home, 'lab-runs', 'run1.json'), JSON.stringify({
@@ -184,10 +170,8 @@ test('detailed log export bundles full data, redacts secrets and allows a downlo
   assert.equal(exported.usage.value.version, 1);
   assert.equal(exported.logs.timings.entries, 1);
   assert.equal(exported.logs.timings.invalidCount, 1);
-  assert.equal(exported.logs.sema.entries, 1);
   assert.equal(exported.labRuns.entries, 1);
   assert.equal(JSON.stringify(exported).includes(secret), false);
-  assert.match(exported.logs.sema.rows[0].goal, /\[REDACTED\]/);
   assert.match(exported.logs.timings.rows[0].error, /\[REDACTED\]/);
   assert.match(exported.labRuns.runs[0].rows[0].prompt, /\[REDACTED\]/);
 });
@@ -356,7 +340,7 @@ test('page markup and scripts include the new performance, privacy, health and i
   const html = readFileSync(new URL('../page/ui.html', import.meta.url), 'utf8');
   const js = readFileSync(new URL('../page/ui.js', import.meta.url), 'utf8');
   for (const id of ['tab-perf', 'panel-perf', 'perfWindow', 'perfRefresh', 'perfStats', 'perfAlertsSurface', 'perfTuningSurface', 'perfTuning', 'perfModels', 'perfRecent',
-    'incognitoToggle', 'budgetEnforceToggle', 'dedupeConcurrentToggle', 'dailyTokenLimit', 'logRetentionDays', 'dataUsage', 'dataPrune',
+    'budgetEnforceToggle', 'dedupeConcurrentToggle', 'dailyTokenLimit', 'logRetentionDays', 'dataUsage', 'dataPrune',
     'metricsClear', 'logsDownload', 'configExport', 'configImportApply', 'configIoText', 'healthSummary', 'healthList', 'healthRun']) {
     assert.match(html, new RegExp(`id="${id}"`), `missing ${id}`);
   }
